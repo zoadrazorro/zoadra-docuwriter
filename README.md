@@ -9,7 +9,7 @@
 [![Download macOS .dmg](https://img.shields.io/badge/Download-macOS%20App%20(.dmg)-6b3be0?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/zoadrazorro/zoadra-docuwriter/releases/latest)
 [![macOS Only — Touch ID](https://img.shields.io/badge/platform-macOS%20Only%20(Touch%20ID)-000000?style=for-the-badge&logo=apple&logoColor=white)](#-macos-setup--quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4bbf94?style=for-the-badge)](LICENSE)
-[![Swift LocalAuthentication](https://img.shields.io/badge/Touch%20ID-Swift%20LocalAuthentication-F05138?style=for-the-badge&logo=swift&logoColor=white)](#2-physical-author-presence-macos-touch-id)
+[![Swift LocalAuthentication](https://img.shields.io/badge/Touch%20ID-Swift%20LocalAuthentication-F05138?style=for-the-badge&logo=swift&logoColor=white)](#2-physical-author-presence-hardware-enforced-vs-app-level-touch-id)
 
 <br />
 
@@ -149,7 +149,12 @@ Download the pre-packaged **Zoadra Docuwriter.app** desktop wrapper (Electron + 
    ```bash
    xattr -cr "/Applications/Zoadra Docuwriter.app"
    ```
+   If macOS still says the app **"is damaged and can't be opened"**, its signature is broken rather than the app itself. Re-sign it locally with an ad-hoc signature (the `-`), then open it again:
+   ```bash
+   codesign --force --deep --sign - "/Applications/Zoadra Docuwriter.app"
+   ```
 3. Launch **Zoadra Docuwriter** from Applications — the First-Run Touch ID setup dialog opens automatically. *(Git & Python 3 are still used for version control and Manuscript DOCX export; both are standard on macOS or installed automatically on first use.)*
+4. **Recommended:** install [Secretive](https://github.com/maxgoedjen/secretive) for hardware-backed signing with an Apple Secure Enclave key. It is a separate app; see [Set Up Secretive](#3-set-up-secretive-apple-secure-enclave-signing-key--recommended).
 
 ---
 
@@ -167,6 +172,8 @@ Runs on **any Apple Silicon or Intel Mac with macOS Touch ID** (macOS 13+ recomm
 | **Python 3** | Python `3.9+` (stdlib only, no `pip` installs needed) | `python3 --version` |
 | **Git** | Git `2.34+` (required for native `gpg.format = ssh` signing) | `git --version` |
 | **GitHub CLI (`gh`)** *(optional)* | Enables one-click private repo creation & Signing Key registration | `brew install gh && gh auth login` |
+| **[Secretive](https://github.com/maxgoedjen/secretive)** *(recommended)* | Holds your signing key in the Mac's Secure Enclave and asks for Touch ID on every signature. Must be running whenever you commit. | `brew install --cask secretive` |
+| **OpenSSH** | `8.2+` (`ssh-keygen -Y sign` through an agent; macOS ships a newer version) | `ssh -V` |
 
 #### 1. Clone, Install, Build & Launch
 
@@ -202,19 +209,77 @@ On first launch at `http://localhost:4848`, the **First-Run Physical Author Pres
    - **macOS Lock Screen Password (Recommended)** — verified natively by Apple `LocalAuthentication` only when you explicitly trigger the scanner fallback; Docuwriter never sees or stores your Mac password.
    - **Custom Docuwriter Backup Password** — stored locally outside all repositories as a salted `scrypt` hash in `~/.zoadra-docuwriter/config.json`.
 
-### 3. Enable SSH Commit Signing (GitHub `Verified` Badge)
+### 3. Set Up Secretive (Apple Secure Enclave Signing Key) — Recommended
+
+[Secretive](https://github.com/maxgoedjen/secretive) keeps your signing key inside the Mac's Secure Enclave chip. The private key can never be copied off the Mac, and with **Require Authentication** turned on, the chip will not sign anything without your Touch ID (or Mac password), even from Terminal. This is the only way to earn the `🛡️ Hardware Touch ID` badge.
+
+1. **Install and open Secretive:** `brew install --cask secretive`, or download it from its [GitHub releases](https://github.com/maxgoedjen/secretive/releases). Follow its first-run setup so its SecretAgent is running. You do **not** need to add Secretive to your shell's `SSH_AUTH_SOCK`; Docuwriter points `git` at Secretive's agent itself.
+2. **Create a key with Require Authentication turned on.** In Secretive click **+**, name the key (for example `WritingSecret`) and choose to require authentication (Touch ID or password) every time it is used.
+   > **⚠ Important:** Secretive sets this rule when the key is created, and it cannot be changed later. If an existing key signs without asking for Touch ID, create a new key.
+3. **Check it from Terminal (optional).** The first command lists Secretive's public keys and never prompts. The second signs a throwaway message: a Touch ID prompt should appear before it prints a signature.
+   ```bash
+   SSH_AUTH_SOCK=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh ssh-add -L
+
+   echo test | SSH_AUTH_SOCK=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh \
+     ssh-keygen -Y sign -n test -f ~/.zoadra-docuwriter/secretive-keys/<your-key>.pub
+   ```
+   (`~/.zoadra-docuwriter/secretive-keys/` is filled in the first time Docuwriter scans for keys; see [Enable SSH Commit Signing](#4-enable-ssh-commit-signing-github-verified-badge).)
+4. **Keep Secretive running whenever you commit.** If it is closed, Docuwriter blocks the commit and asks you to open Secretive. If you cancel the Touch ID prompt, nothing is committed.
+
+**How Docuwriter talks to Secretive**
+
+- macOS (Sonoma and later) blocks apps from reading another app's `~/Library/Containers` folder without Full Disk Access, so Docuwriter does **not** read Secretive's `PublicKeys/` folder. It asks Secretive's running agent for its public keys (`ssh-add -L` on `socket.ssh`), which needs no extra permissions and shows no prompt.
+- Each public key is copied to `~/.zoadra-docuwriter/secretive-keys/<label>-<sha8>.pub` so `git`, `ssh-keygen` and `gh` can read it. Only public keys are copied; the private key never leaves the Secure Enclave.
+- **Anti-spoofing:** a key in that folder only counts as hardware-backed while Secretive's agent is actually serving the same key. Before stamping `Author-Presence: Hardware-Biometric-Key` on a commit, Docuwriter checks this again. A software `.pub` dropped into the folder is rejected.
+
+> [!NOTE]
+> **Secure Enclave keys cannot be backed up.** If you replace or wipe your Mac, create a new key in Secretive and switch to it. Keep the old key's line in each manuscript's `./allowed_signers` and keep the old key registered on GitHub, so commits it signed still verify.
+
+### 4. Enable SSH Commit Signing (GitHub `Verified` Badge)
 
 > [!CAUTION]
 > **Your private SSH key never enters any repository.** Never copy a private key into `zoadra-docuwriter`, a manuscript folder, or `.env`. Docuwriter enforces `.pub`-only paths in code (`validatePublicKeyPath`) and keeps private keys strictly inside `~/.ssh/` (`chmod 600`) or Apple's Secure Enclave ([Secretive](https://github.com/maxgoedjen/secretive)).
 
 1. Open **⚙ Local Settings** on the Manuscripts Lobby (or **Git → Setup** inside any manuscript).
-2. Choose an existing `~/.ssh/*.pub` key (or a Secretive Secure Enclave key — with Secretive open, the panel shows **✓ Secretive connected** and a **🛡️ Switch to Secretive Key** button; click **↻ Rescan Keys** after adding a key in Secretive), or click **＋ Generate Signing Key** to create a dedicated Ed25519 key in `~/.ssh/`.
+2. Choose your signing key. With Secretive open, the panel shows **✓ Secretive connected — N Secure Enclave key(s) detected** and a one-click **🛡️ Switch to Secretive Key** button. Click **↻ Rescan Keys** after adding a key in Secretive. You can also pick an existing `~/.ssh/*.pub` key, or click **＋ Generate Signing Key** to create a dedicated Ed25519 key in `~/.ssh/`.
    - If your existing key uses a macOS Keychain passphrase (`ssh-add --apple-use-keychain ~/.ssh/id_ed25519`), Docuwriter automatically runs `ssh-add --apple-load-keychain` on macOS before signed commits so it stays unlocked across reboots.
 3. Register the **public** `.pub` key on GitHub as a **Signing Key** *(GitHub separates Authentication Keys from Signing Keys)*:
    - Click **Copy .pub** → **GitHub → Settings → SSH and GPG keys → New SSH key → Key type: `Signing Key`** → paste; *or*
    - Run `gh auth refresh -h github.com -s admin:ssh_signing_key` once, then click **Register .pub as GitHub Signing Key** in Docuwriter.
+   - Or from Terminal: `gh ssh-key add <key>.pub --type signing --title "WritingSecret (Secure Enclave)"`.
+4. **Use a commit email that belongs to your GitHub account.** GitHub only verifies a signature when the commit's author email is a verified email on your account. The private noreply address (`<id>+<username>@users.noreply.github.com`, shown in **GitHub → Settings → Emails**) always qualifies.
 
-### 4. Start Writing & Pushing to Private Manuscript Repos
+#### Verify Your Keys with GitHub
+
+After registering, check that GitHub recognizes the key and that your pushed commits show **Verified**:
+
+```bash
+# 1. List the Signing Keys on your GitHub account (needs the admin:ssh_signing_key scope from above)
+gh api user/ssh_signing_keys --jq '.[] | "\(.title)  \(.key[0:40])…"'
+
+# 2. Print your key's fingerprint and compare it with the one under
+#    GitHub → Settings → SSH and GPG keys → Signing keys
+ssh-keygen -lf ~/.zoadra-docuwriter/secretive-keys/<your-key>.pub
+
+# 3. In a manuscript repo, show which key signed each commit (%GK) and whether it verifies locally (%G?)
+git log --format='%h %G? %GK %s'
+
+# 4. After pushing, ask GitHub whether a commit is verified (replace OWNER/REPO)
+gh api repos/OWNER/REPO/commits/$(git rev-parse HEAD) --jq '.commit.verification | {verified, reason}'
+```
+
+| What you see | Meaning | Fix |
+|---|---|---|
+| `%G?` = `G` | Good signature from a key listed in `./allowed_signers` | — |
+| `%G?` = `U` | Good signature, but that key is not in `./allowed_signers` (for example, an older key) | Add the key's line to `./allowed_signers` and commit it |
+| `"verified": true`, `"reason": "valid"` | GitHub shows the green **Verified** badge | — |
+| `"reason": "unknown_key"` | The signing key is not registered on your account as a **Signing Key** | Register it (step 3). Commits already pushed update once the key is added |
+| `"reason": "unverified_email"` / `"bad_email"` | The commit email is not a verified email on your account | Use your noreply address (step 4) |
+
+> [!TIP]
+> If you switch keys (for example, from a `~/.ssh/` key to Secretive), **leave the old key registered on GitHub** and in `./allowed_signers`. Removing it turns the older commits back to **Unverified**.
+
+### 5. Start Writing & Pushing to Private Manuscript Repos
 
 <div align="center">
 <img src="docs/screenshots/05-manuscripts-lobby.png" alt="Zoadra Docuwriter Manuscripts Lobby displaying manuscript cards with 7-stage progress bars and Git status badges" width="90%" />
@@ -224,7 +289,7 @@ On first launch at `http://localhost:4848`, the **First-Run Physical Author Pres
 2. In the studio's **Git → Setup** tab, click **🔒 Create Private Repo & Push** (strictly enforces `gh repo create --private`, never public) or paste any private Git remote URL.
 3. In **Git → Changes**, enable **Timed auto-commit (`Every 5 min`)** and **Auto-push to private remote** to continuously notarize your Touch-ID-verified, SSH-signed drafting history on GitHub.
 
-### 5. Optional External Local Wiki Hook (Left Sidebar)
+### 6. Optional External Local Wiki Hook (Left Sidebar)
 
 If you maintain a separate local worldbuilding wiki (default `http://localhost:4747`), enable the **External Local Wiki Hook** in **⚙ Local Settings**:
 
@@ -286,11 +351,12 @@ flowchart LR
 | [`server/config.js`](server/config.js) | User-local `~/.zoadra-docuwriter/config.json` loader/writer (keeps personal settings out of git) |
 | [`server/writer.js`](server/writer.js) | Manuscript lifecycle, 7-stage folder tree, snapshots, Python exporter bridge, and `Lastname_TITLE_DATE.docx` naming |
 | [`server/markdownDoc.js`](server/markdownDoc.js) | Lossless TipTap HTML ↔ clean pure-prose Markdown + YAML frontmatter serializer (strips any wiki markup) |
-| [`server/git.js`](server/git.js) | Per-manuscript Git engine (`execFile`), line-by-line diffs, SSH signing, Secretive detection, `--private` GitHub creation, and telemetry trailers |
+| [`server/git.js`](server/git.js) | Per-manuscript Git engine (`execFile`), line-by-line diffs, SSH signing, Secretive agent discovery and live-key checks, `--private` GitHub creation, and telemetry trailers |
 | [`server/touchid.js`](server/touchid.js) | On-demand `swiftc` compiler, macOS Touch ID verifier, and salted `scrypt` backup password validator |
 | [`server/wikiProxy.js`](server/wikiProxy.js) | Optional local loopback HTTP proxy for an external reference wiki with graceful offline fallback |
 | [`python/docexport.py`](python/docexport.py) | Stdlib Python exporter supporting `manuscript-docx`, `docx`, `pdf`, `odt`, `rtf`, `md`, and `txt` |
-| [`src/components/`](src/components/) | React + TipTap studio (`WriteSplash`, `WriteStudio`, `DocEditor`, `GitPanel`, `ProjectBrowser`, `Inspector`, `WikiColumn`) |
+| [`src/components/`](src/components/) | React + TipTap studio (`WriteSplash`, `WriteStudio`, `DocEditor`, `GitPanel`, `SecretiveStatus`, `ProjectBrowser`, `Inspector`, `WikiColumn`) |
+| [`scripts/verify-secretive.mjs`](scripts/verify-secretive.mjs) | `npm run verify:secretive`: tests Secretive discovery, ECDSA P-384 signing through a mirrored key, spoofed-key rejection and error messages against a stand-in agent (never touches your real Secretive keys) |
 
 ### Local Development Workflow
 
@@ -302,6 +368,12 @@ npm run serve
 
 # Terminal 2: Vite dev server on http://127.0.0.1:5175 (proxies /api -> :4848)
 npm run dev
+```
+
+Test Secretive signing support (runs against a throwaway home folder and a stand-in agent, so there are no Touch ID prompts):
+
+```bash
+npm run verify:secretive
 ```
 
 Build production assets before starting with `npm start`:
@@ -351,6 +423,7 @@ npm run build
 
 - **DNS-rebinding & cross-origin protection:** The local Express server enforces a strict `Host` header allowlist (`localhost` / `127.0.0.1` / `[::1]`) and blocks cross-origin mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`), preventing malicious websites from calling `/api/config` or altering Touch ID settings.
 - **No private secrets in repositories:** SSH private keys stay strictly in Apple Secure Enclave (Secretive) or `~/.ssh/` (`0600`); generated software keys require an 8+ character passphrase. Backup password hashes (salted `scrypt`) and local paths live solely in `~/.zoadra-docuwriter/config.json`.
+- **Live hardware-key check:** A Secretive key only counts as hardware-backed while Secretive's own agent serves that exact key, and Docuwriter re-checks this before every hardware-signed commit. Copying a software `.pub` into `~/.zoadra-docuwriter/secretive-keys/` cannot earn the `🛡️ Hardware Touch ID` badge.
 - **Private-by-construction manuscript remotes:** `createPrivateGithubRepo` in [`server/git.js`](server/git.js) hard-codes `--private` and never creates public manuscript repositories.
 - **No keylogging:** Drafting telemetry (`Keystrokes`, `Backspaces`, `Pasted-Chars`, `Dropped-Chars`, `Active-Minutes`) records numeric counts only and stays strictly inside your own private manuscript Git commits (cross-checked on the server against actual staged `.md` diffs).
 - **Zero wiki leakage:** Auditable `.md` storage strips all wiki link syntax and external wiki media URLs automatically.
