@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useParams } from 'react-router-dom';
 import { api, downloadFrom } from '../api.js';
 import { useApp } from '../store.jsx';
@@ -105,6 +106,7 @@ export default function WriteStudio() {
   // Modals
   const [publishModal, setPublishModal] = useState(null); // { scope: 'folder' | 'doc', folder }
   const [wikiPubModal, setWikiPubModal] = useState(false);
+  const [promptModal, setPromptModal] = useState(null); // { title, placeholder, value, submitLabel, onSubmit }
   const [exporting, setExporting] = useState('');
   const [inlineTitle, setInlineTitle] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
@@ -346,32 +348,36 @@ export default function WriteStudio() {
     return updated;
   }, [project, refreshGit]);
 
-  // Project tree actions
-  const handleNewDoc = async (targetFolder) => {
-    const title = window.prompt('New chapter or scene title (.md):', 'Untitled Scene');
-    if (!title || !title.trim()) return;
-    try {
-      await flushSave();
-      const created = await api.createDoc(project, { folder: targetFolder, title: title.trim() });
-      await loadTree();
-      await openDoc(created.path);
-      refreshGit(false);
-      notify(`Created ${created.path}`);
-    } catch (e) {
-      notify(e.message, 'error');
-    }
+  // Project tree actions (uses custom modal instead of window.prompt for Electron compatibility)
+  const handleNewDoc = (targetFolder) => {
+    setPromptModal({
+      title: 'New Chapter or Scene (.md)',
+      placeholder: 'e.g. Chapter 1 - Departure',
+      value: 'Untitled Scene',
+      submitLabel: 'Create .md Scene',
+      onSubmit: async (title) => {
+        await flushSave();
+        const created = await api.createDoc(project, { folder: targetFolder, title });
+        await loadTree();
+        await openDoc(created.path);
+        refreshGit(false);
+        notify(`Created ${created.path}`);
+      },
+    });
   };
 
-  const handleNewFolder = async (parent) => {
-    const name = window.prompt('New subfolder name:');
-    if (!name || !name.trim()) return;
-    try {
-      const res = await api.createFolder(project, parent, name.trim());
-      await loadTree();
-      setFolder(res.path);
-    } catch (e) {
-      notify(e.message, 'error');
-    }
+  const handleNewFolder = (parent) => {
+    setPromptModal({
+      title: 'New Subfolder',
+      placeholder: 'e.g. Part One',
+      value: '',
+      submitLabel: 'Create Folder',
+      onSubmit: async (name) => {
+        const res = await api.createFolder(project, parent, name);
+        await loadTree();
+        setFolder(res.path);
+      },
+    });
   };
 
   const handleMove = async (from, toFolder) => {
@@ -387,19 +393,22 @@ export default function WriteStudio() {
     }
   };
 
-  const handleRename = async (itemPath, currentName, isFolder) => {
-    const next = window.prompt(`Rename ${isFolder ? 'folder' : 'scene'}:`, currentName);
-    if (!next || !next.trim() || next.trim() === currentName) return;
-    try {
-      await flushSave();
-      const res = await api.move(project, itemPath, undefined, next.trim());
-      await loadTree();
-      if (!isFolder && docRef.current?.path === itemPath) await openDoc(res.path);
-      if (isFolder && folder === itemPath) setFolder(res.path);
-      refreshGit(false);
-    } catch (e) {
-      notify(e.message, 'error');
-    }
+  const handleRename = (itemPath, currentName, isFolder) => {
+    setPromptModal({
+      title: `Rename ${isFolder ? 'Folder' : 'Scene'}`,
+      placeholder: currentName,
+      value: currentName,
+      submitLabel: 'Rename',
+      onSubmit: async (next) => {
+        if (next === currentName) return;
+        await flushSave();
+        const res = await api.move(project, itemPath, undefined, next);
+        await loadTree();
+        if (!isFolder && docRef.current?.path === itemPath) await openDoc(res.path);
+        if (isFolder && folder === itemPath) setFolder(res.path);
+        refreshGit(false);
+      },
+    });
   };
 
   const handleDelete = async (itemPath, label) => {
@@ -1057,6 +1066,42 @@ export default function WriteStudio() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* INPUT DIALOG MODAL (Electron-safe replacement for window.prompt) */}
+      {promptModal && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-4 backdrop-blur-sm" onClick={() => setPromptModal(null)}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const val = String(promptModal.value || '').trim();
+              if (!val) return;
+              const fn = promptModal.onSubmit;
+              setPromptModal(null);
+              try { await fn(val); } catch (err) { notify(err.message, 'error'); }
+            }}
+            className="panel hud w-full max-w-md space-y-3 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="hud-title">{promptModal.title}</div>
+            <input
+              className="input text-sm"
+              autoFocus
+              required
+              placeholder={promptModal.placeholder}
+              value={promptModal.value}
+              onChange={(e) => setPromptModal((m) => (m ? { ...m, value: e.target.value } : m))}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" className="btn btn-sm" onClick={() => setPromptModal(null)}>Cancel</button>
+              <button type="submit" className="btn-primary btn-sm" disabled={!String(promptModal.value || '').trim()}>
+                {promptModal.submitLabel || 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>,
+        document.body,
       )}
 
       {/* PUBLISH TO EXTERNAL WIKI MODAL */}

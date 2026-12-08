@@ -7,12 +7,73 @@
     "darwin"
   ],
   "type": "module",
+  "main": "electron/main.js",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "start": "node server/index.js",
-    "serve": "node server/index.js --no-open"
+    "serve": "node server/index.js --no-open",
+    "electron": "npm run build && electron .",
+    "build:helpers": "bash scripts/build-macos-helpers.sh",
+    "dist:mac": "npm run build && npm run build:helpers && electron-builder --mac dmg --arm64 --x64"
+  },
+  "build": {
+    "appId": "com.zoadrazorro.docuwriter",
+    "productName": "Zoadra Docuwriter",
+    "copyright": "Copyright © 2026 Zoadra J. Zorro",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "server/**/*",
+      "electron/**/*",
+      "python/**/*",
+      "native/**/*",
+      "public/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "asarUnpack": [
+      "python/**/*",
+      "native/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Zoadra Docuwriter ${version}",
+      "artifactName": "Zoadra-Docuwriter-${version}-${arch}.dmg",
+      "window": {
+        "width": 540,
+        "height": 380
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 190
+        },
+        {
+          "x": 400,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
   },
   "dependencies": {
     "express": "^4.21.2",
@@ -47,6 +108,8 @@
     "@tiptap/starter-kit": "^2.27.3",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.5.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

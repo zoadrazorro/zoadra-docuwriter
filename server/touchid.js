@@ -5,11 +5,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { APP_DIR, USER_CONFIG_DIR } from './config.js';
+import { UNPACKED_APP_DIR, USER_CONFIG_DIR } from './config.js';
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
-const SWIFT_SRC = path.join(APP_DIR, 'native', 'touchid.swift');
+const BUNDLED_BIN = path.join(UNPACKED_APP_DIR, 'native', 'bin', 'touchid-auth');
+const SWIFT_SRC = path.join(UNPACKED_APP_DIR, 'native', 'touchid.swift');
 const BIN_DIR = path.join(USER_CONFIG_DIR, 'bin');
 const BIN_PATH = path.join(BIN_DIR, 'touchid-auth');
 
@@ -60,6 +61,11 @@ export function verifyBackupPassword(password, storedHash) {
 export async function ensureTouchIdBinary() {
   if (process.platform !== 'darwin') {
     return { ready: false, reason: 'Touch ID is supported on macOS only.' };
+  }
+  // Prefer precompiled universal binary bundled inside the macOS .app (requires zero Xcode CLI tools).
+  if (fs.existsSync(BUNDLED_BIN)) {
+    try { fs.chmodSync(BUNDLED_BIN, 0o755); } catch { /* read-only bundle ok */ }
+    return { ready: true, binPath: BUNDLED_BIN };
   }
   if (!fs.existsSync(SWIFT_SRC)) {
     return { ready: false, reason: 'native/touchid.swift source file not found.' };

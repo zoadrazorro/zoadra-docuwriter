@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const UNPACKED_APP_DIR = APP_DIR.includes('app.asar')
+  ? APP_DIR.replace('app.asar', 'app.asar.unpacked')
+  : APP_DIR;
 export const USER_CONFIG_DIR = path.join(os.homedir(), '.zoadra-docuwriter');
 export const USER_CONFIG_PATH = path.join(USER_CONFIG_DIR, 'config.json');
 export const ALLOWED_SIGNERS_PATH = path.join(USER_CONFIG_DIR, 'allowed_signers');

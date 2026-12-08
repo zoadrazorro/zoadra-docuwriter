@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { APP_DIR } from './config.js';
+import { UNPACKED_APP_DIR } from './config.js';
 import { parseMarkdownDoc, serializeMarkdownDoc, htmlToText, countWords, markdownToHtml } from './markdownDoc.js';
 import { initRepo, repoStatus, isGitRepo, slugifyRepoName } from './git.js';
 
@@ -401,7 +401,7 @@ export class Writer {
 
   // ---------- python export ----------
   runPython(args, input) {
-    const script = path.join(APP_DIR, 'python', 'docexport.py');
+    const script = path.join(UNPACKED_APP_DIR, 'python', 'docexport.py');
     const py = this.getCfg().python;
     return new Promise((resolve, reject) => {
       let out = '';

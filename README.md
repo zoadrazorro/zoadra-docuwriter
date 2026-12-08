@@ -6,10 +6,9 @@
 
 **A macOS-native manuscript writing studio engineered for publisher-auditable, human-written prose — pairing pure Markdown Git ledgers, Touch ID physical-presence verification, SSH commit signing, and one-click Standard Novel Manuscript DOCX export.**
 
+[![Download macOS .dmg](https://img.shields.io/badge/Download-macOS%20App%20(.dmg)-6b3be0?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/zoadrazorro/zoadra-docuwriter/releases/latest)
 [![macOS Only — Touch ID](https://img.shields.io/badge/platform-macOS%20Only%20(Touch%20ID)-000000?style=for-the-badge&logo=apple&logoColor=white)](#-macos-setup--quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4bbf94?style=for-the-badge)](LICENSE)
-[![Node.js 20+](https://img.shields.io/badge/node-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](#-prerequisites-macos)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#-prerequisites-macos)
 [![Swift LocalAuthentication](https://img.shields.io/badge/Touch%20ID-Swift%20LocalAuthentication-F05138?style=for-the-badge&logo=swift&logoColor=white)](#2-physical-author-presence-macos-touch-id)
 
 <br />
@@ -127,7 +126,25 @@ Standard exports to `.docx`, `.pdf`, `.odt`, `.rtf`, `.md`, and `.txt` are also 
 
 ## 🍎 macOS Setup & Quick Start
 
-### Prerequisites (macOS)
+### Option A: Download the Native macOS App (`.dmg`) — Recommended
+
+Download the pre-packaged **Zoadra Docuwriter.app** desktop wrapper (Electron + embedded server + precompiled universal Touch ID binary — **no Node.js or Xcode Command Line Tools required**) from the **[GitHub Releases page](https://github.com/zoadrazorro/zoadra-docuwriter/releases/latest)**:
+
+- **Apple Silicon Macs (M1 / M2 / M3 / M4):** `Zoadra-Docuwriter-1.0.0-arm64.dmg`
+- **Intel Macs (Touch Bar / Touch ID):** `Zoadra-Docuwriter-1.0.0-x64.dmg`
+
+1. Open the `.dmg` and drag **Zoadra Docuwriter.app** into **Applications**.
+2. **First launch (unsigned open-source build):** Because this open-source app is not signed with a paid Apple Developer ID notarization certificate, macOS Gatekeeper may block the first launch. Either **Right-click → Open** on `Zoadra Docuwriter.app`, or clear the download quarantine flag once in Terminal:
+   ```bash
+   xattr -cr "/Applications/Zoadra Docuwriter.app"
+   ```
+3. Launch **Zoadra Docuwriter** from Applications — the First-Run Touch ID setup dialog opens automatically. *(Git & Python 3 are still used for version control and Manuscript DOCX export; both are standard on macOS or installed automatically on first use.)*
+
+---
+
+### Option B: Run or Build from Source (macOS)
+
+#### Prerequisites (macOS)
 
 Runs on **any Apple Silicon or Intel Mac with macOS Touch ID** (macOS 13+ recommended):
 
@@ -140,7 +157,7 @@ Runs on **any Apple Silicon or Intel Mac with macOS Touch ID** (macOS 13+ recomm
 | **Git** | Git `2.34+` (required for native `gpg.format = ssh` signing) | `git --version` |
 | **GitHub CLI (`gh`)** *(optional)* | Enables one-click private repo creation & Signing Key registration | `brew install gh && gh auth login` |
 
-### 1. Clone, Install, Build & Launch
+#### 1. Clone, Install, Build & Launch
 
 ```bash
 # Clone the public tool repository
@@ -151,8 +168,14 @@ cd zoadra-docuwriter
 npm install
 npm run build
 
-# Start Zoadra Docuwriter (opens http://localhost:4848 automatically)
+# Launch as a local web app (http://localhost:4848)
 npm start
+
+# Or launch directly in the Electron desktop window
+npm run electron
+
+# Or build your own macOS .dmg installers (outputs to release/)
+npm run dist:mac
 ```
 
 > Use `npm run serve` (`node server/index.js --no-open`) to start the server without automatically opening a browser tab.
@@ -244,6 +267,9 @@ flowchart LR
 
 | Path | Purpose |
 |---|---|
+| [`electron/main.js`](electron/main.js) | Native macOS Electron wrapper embedding the local Express server inside `Zoadra Docuwriter.app` |
+| [`scripts/build-macos-helpers.sh`](scripts/build-macos-helpers.sh) | Builds the universal (`arm64` + `x86_64`) Touch ID helper bundled into `.dmg` releases |
+| [`build/icon.icns`](build/icon.icns) | macOS Dock & DMG application icon |
 | [`native/touchid.swift`](native/touchid.swift) | Zero-dependency macOS `LocalAuthentication` Touch ID gate (`--check`, `--reason`, `--allow-passcode`) |
 | [`server/index.js`](server/index.js) | Express API server (`:4848`), static `dist/` hosting, and route wiring |
 | [`server/config.js`](server/config.js) | User-local `~/.zoadra-docuwriter/config.json` loader/writer (keeps personal settings out of git) |

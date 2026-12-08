@@ -1,5 +1,7 @@
 node_modules/
 dist/
+release/
+native/bin/
 .env
 .env.*
 config.local.json

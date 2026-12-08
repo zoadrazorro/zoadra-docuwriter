@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import express from 'express';
 import { loadConfig, writeUserConfig, expandHome, APP_DIR } from './config.js';
@@ -341,22 +342,56 @@ if (fs.existsSync(path.join(dist, 'index.html'))) {
   app.get('/', (_req, res) => res.type('text').send('Zoadra Docuwriter UI is not built yet. Run "npm run build" first.'));
 }
 
-const url = `http://localhost:${cfg.port}`;
-const server = http.createServer(app);
-server.listen(cfg.port, cfg.host, () => {
-  console.log('');
-  console.log('  ✒  ZOADRA DOCUWRITER');
-  console.log(`     ${url}`);
-  if (cfg.host === '0.0.0.0' || cfg.host === '::') {
-    for (const nets of Object.values(os.networkInterfaces())) {
-      for (const n of nets || []) {
-        if (n.family === 'IPv4' && !n.internal) console.log(`     http://${n.address}:${cfg.port}  (LAN)`);
+export function startServer(opts = {}) {
+  if (opts.port !== undefined) cfg = { ...cfg, port: Number(opts.port) };
+  if (opts.host !== undefined) cfg = { ...cfg, host: String(opts.host) };
+  if (opts.open !== undefined) cfg = { ...cfg, open: Boolean(opts.open) };
+
+  const listenOn = (port) => new Promise((resolve, reject) => {
+    const server = http.createServer(app);
+    server.once('error', (err) => reject(err));
+    server.listen(port, cfg.host, () => {
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+      cfg = { ...cfg, port: actualPort };
+      const url = `http://${cfg.host === '0.0.0.0' ? 'localhost' : cfg.host}:${actualPort}`;
+      resolve({ server, port: actualPort, url, close: () => new Promise((r) => server.close(() => r())) });
+    });
+  });
+
+  return listenOn(cfg.port)
+    .catch((err) => {
+      if (err.code === 'EADDRINUSE' && opts.allowPortFallback) {
+        return listenOn(0);
       }
-    }
-  }
-  console.log(`     manuscripts  ${cfg.manuscriptsDir}`);
-  console.log(`     wiki hook    ${cfg.wikiEnabled && cfg.wikiUrl ? cfg.wikiUrl : 'disabled (standalone mode)'}`);
-  console.log(`     user config  ${cfg.userConfigPath}`);
-  console.log('     Press Ctrl+C to stop.');
-  if (cfg.open) openExternal(url);
-});
+      throw err;
+    })
+    .then((started) => {
+      if (!opts.quiet) {
+        console.log('');
+        console.log('  ✒  ZOADRA DOCUWRITER');
+        console.log(`     ${started.url}`);
+        if (cfg.host === '0.0.0.0' || cfg.host === '::') {
+          for (const nets of Object.values(os.networkInterfaces())) {
+            for (const n of nets || []) {
+              if (n.family === 'IPv4' && !n.internal) console.log(`     http://${n.address}:${started.port}  (LAN)`);
+            }
+          }
+        }
+        console.log(`     manuscripts  ${cfg.manuscriptsDir}`);
+        console.log(`     wiki hook    ${cfg.wikiEnabled && cfg.wikiUrl ? cfg.wikiUrl : 'disabled (standalone mode)'}`);
+        console.log(`     user config  ${cfg.userConfigPath}`);
+        console.log('     Press Ctrl+C to stop.');
+      }
+      if (cfg.open && !opts.noOpen) openExternal(started.url);
+      return started;
+    });
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  startServer().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
