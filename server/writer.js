@@ -133,6 +133,7 @@ export class Writer {
       autoCommitMinutes: 0,
       autoPush: false,
       includeTelemetry: true,
+      requireTouchId: Boolean(cfg.requireTouchId),
       submission: {
         lastName: resolvedAuthor ? resolvedAuthor.trim().split(/\s+/).pop() : '',
         shortTitle: n.toUpperCase(),
@@ -165,7 +166,7 @@ export class Writer {
     const dir = this.projectDir(project);
     const mf = this._metaFile(dir);
     const meta = JSON.parse(fs.readFileSync(mf, 'utf8'));
-    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'autoPush', 'includeTelemetry', 'repoSlug']) {
+    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'autoPush', 'includeTelemetry', 'requireTouchId', 'repoSlug']) {
       if (patch[k] !== undefined) meta[k] = patch[k];
     }
     meta.updated = nowIso();

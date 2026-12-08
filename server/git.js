@@ -21,9 +21,9 @@ export function slugifyRepoName(title) {
   return s || 'manuscript';
 }
 
-function runCmd(bin, args, cwd, timeout = 30000) {
+function runCmd(bin, args, cwd, timeout = 30000, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { cwd, timeout, maxBuffer: 12 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
+    execFile(bin, args, { cwd, timeout, maxBuffer: 12 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv } }, (err, stdout, stderr) => {
       if (err) {
         const msg = (stderr || stdout || err.message || `${bin} failed`).trim();
         reject(Object.assign(new Error(msg), { code: err.code, stdout, stderr }));
@@ -34,8 +34,19 @@ function runCmd(bin, args, cwd, timeout = 30000) {
   });
 }
 
-async function git(dir, args, timeout = 30000) {
-  return runCmd('git', args, dir, timeout);
+async function git(dir, args, timeout = 30000, extraEnv = {}) {
+  return runCmd('git', args, dir, timeout, extraEnv);
+}
+
+const SECRETIVE_DIR = path.join(os.homedir(), 'Library', 'Containers', 'com.maxgoedjen.Secretive.SecretAgent', 'Data');
+const SECRETIVE_PUBS = path.join(SECRETIVE_DIR, 'PublicKeys');
+const SECRETIVE_SOCK = path.join(SECRETIVE_DIR, 'socket.ssh');
+
+function signingEnvForKey(keyPath) {
+  if (keyPath && keyPath.startsWith(SECRETIVE_DIR) && fs.existsSync(SECRETIVE_SOCK)) {
+    return { SSH_AUTH_SOCK: SECRETIVE_SOCK };
+  }
+  return {};
 }
 
 const MANUSCRIPT_GITIGNORE = `# Zoadra Docuwriter manuscript repository
@@ -78,41 +89,45 @@ export async function setLocalIdentity(dir, name, email) {
   if (email) await git(dir, ['config', 'user.email', email]);
 }
 
-// ---------- SSH Commit Signing (private key ALWAYS stays in ~/.ssh/) ----------
+// ---------- SSH Commit Signing (private key ALWAYS stays in ~/.ssh/ or Apple Secure Enclave via Secretive) ----------
 export function listLocalSshPublicKeys() {
-  const sshDir = path.join(os.homedir(), '.ssh');
-  if (!fs.existsSync(sshDir)) return [];
   const keys = [];
-  try {
-    for (const name of fs.readdirSync(sshDir).sort()) {
-      if (!name.endsWith('.pub')) continue;
-      const pubPath = path.join(sshDir, name);
-      try {
-        const stat = fs.statSync(pubPath);
-        if (!stat.isFile()) continue;
-        const line = fs.readFileSync(pubPath, 'utf8').trim().split('\n')[0] || '';
-        const parts = line.split(/\s+/);
-        if (parts.length < 2) continue;
-        const privPath = pubPath.slice(0, -4);
-        const hasPrivate = fs.existsSync(privPath);
-        keys.push({
-          name,
-          pubPath,
-          type: parts[0],
-          comment: parts.slice(2).join(' '),
-          hasPrivate,
-          publicKeyLine: line,
-        });
-      } catch { /* unreadable */ }
-    }
-  } catch { /* no access */ }
+  const scanDir = (dirPath, source) => {
+    if (!fs.existsSync(dirPath)) return;
+    try {
+      for (const name of fs.readdirSync(dirPath).sort()) {
+        if (!name.endsWith('.pub')) continue;
+        const pubPath = path.join(dirPath, name);
+        try {
+          const stat = fs.statSync(pubPath);
+          if (!stat.isFile()) continue;
+          const line = fs.readFileSync(pubPath, 'utf8').trim().split('\n')[0] || '';
+          const parts = line.split(/\s+/);
+          if (parts.length < 2) continue;
+          const privPath = pubPath.slice(0, -4);
+          const hasPrivate = source === 'secretive' ? fs.existsSync(SECRETIVE_SOCK) : fs.existsSync(privPath);
+          keys.push({
+            name: source === 'secretive' ? `[Secure Enclave] ${name}` : name,
+            pubPath,
+            source,
+            type: parts[0],
+            comment: parts.slice(2).join(' '),
+            hasPrivate,
+            publicKeyLine: line,
+          });
+        } catch { /* unreadable */ }
+      }
+    } catch { /* no access */ }
+  };
+  scanDir(SECRETIVE_PUBS, 'secretive');
+  scanDir(path.join(os.homedir(), '.ssh'), 'ssh');
   return keys;
 }
 
 export function validatePublicKeyPath(pubPath) {
   const resolved = path.resolve(expandHome(String(pubPath || '').trim()));
   if (!resolved.endsWith('.pub')) {
-    throw httpError(400, 'Select a public SSH key (.pub file inside ~/.ssh/), never a private key.');
+    throw httpError(400, 'Select a public SSH key (.pub file inside ~/.ssh/ or Secretive), never a private key.');
   }
   if (!fs.existsSync(resolved)) {
     throw httpError(404, `SSH public key not found at ${resolved}.`);
@@ -121,11 +136,18 @@ export function validatePublicKeyPath(pubPath) {
   if (!/^(ssh-|sk-ssh-|ecdsa-)/.test(line)) {
     throw httpError(400, 'That file does not look like a valid OpenSSH public key (.pub).');
   }
-  const privPath = resolved.slice(0, -4);
-  if (!fs.existsSync(privPath)) {
-    throw httpError(400, `Matching private key not found alongside ${path.basename(resolved)} in ${path.dirname(resolved)}.`);
+  const isSecretive = resolved.startsWith(SECRETIVE_DIR);
+  if (isSecretive) {
+    if (!fs.existsSync(SECRETIVE_SOCK)) {
+      throw httpError(400, 'Secretive agent socket was not found. Open Secretive on your Mac first.');
+    }
+  } else {
+    const privPath = resolved.slice(0, -4);
+    if (!fs.existsSync(privPath)) {
+      throw httpError(400, `Matching private key not found alongside ${path.basename(resolved)} in ${path.dirname(resolved)}.`);
+    }
   }
-  return { resolved, line };
+  return { resolved, line, isSecretive };
 }
 
 export function ensureAllowedSigner(email, pubLine) {
@@ -279,13 +301,14 @@ export async function initRepo(dir, {
     hasHead = false;
   }
   if (!hasHead) {
-    if (sshSigningEnabled && sshSigningKey) await ensureMacKeychainLoaded(dir);
+    const signEnv = signingEnvForKey(sshSigningKey);
+    if (sshSigningEnabled && sshSigningKey && !signEnv.SSH_AUTH_SOCK) await ensureMacKeychainLoaded(dir);
     const id = await getGitIdentity(dir);
     const args = [];
     if (!id.name) args.push('-c', 'user.name=Author');
     if (!id.email) args.push('-c', 'user.email=author@local');
     await git(dir, ['add', '-A']);
-    await git(dir, [...args, 'commit', '-m', `Initialize manuscript: ${name}`]);
+    await git(dir, [...args, 'commit', '-m', `Initialize manuscript: ${name}`], 30000, signEnv);
   }
   return repoStatus(dir);
 }
@@ -480,6 +503,7 @@ export async function commitChanges(dir, {
   authorName = '',
   authorEmail = '',
   telemetry = null,
+  presenceTrailer = '',
 } = {}) {
   if (!isGitRepo(dir)) throw httpError(400, 'Initialize Git for this manuscript first.');
   if (stageAll) {
@@ -492,9 +516,12 @@ export async function commitChanges(dir, {
     throw httpError(400, 'Nothing staged to commit. Stage changes or enable "Stage all".');
   }
   let msg = String(message || '').trim() || `Drafting checkpoint (${st.stagedCount} file${st.stagedCount === 1 ? '' : 's'})`;
-  const trailers = formatTelemetryTrailers(telemetry);
-  if (trailers) {
-    msg = `${msg}\n\n${trailers}`;
+  const trailerBlocks = [];
+  if (presenceTrailer) trailerBlocks.push(String(presenceTrailer).trim());
+  const telemetryStr = formatTelemetryTrailers(telemetry);
+  if (telemetryStr) trailerBlocks.push(telemetryStr);
+  if (trailerBlocks.length) {
+    msg = `${msg}\n\n${trailerBlocks.join('\n')}`;
   }
   const id = await getGitIdentity(dir);
   const name = authorName || id.name;
@@ -505,9 +532,10 @@ export async function commitChanges(dir, {
   const prefix = [];
   if (authorName) prefix.push('-c', `user.name=${authorName}`);
   if (authorEmail) prefix.push('-c', `user.email=${authorEmail}`);
-  if (st.signing?.sshReady) await ensureMacKeychainLoaded(dir);
+  const signEnv = signingEnvForKey(st.signing?.keyPath);
+  if (st.signing?.sshReady && !signEnv.SSH_AUTH_SOCK) await ensureMacKeychainLoaded(dir);
   try {
-    await git(dir, [...prefix, 'commit', '-m', msg]);
+    await git(dir, [...prefix, 'commit', '-m', msg], 60000, signEnv);
   } catch (e) {
     const m = String(e.message || '');
     if (m.includes('ssh-keygen') || m.includes('signing') || m.includes('gpg')) {
@@ -535,11 +563,17 @@ export async function commitLog(dir, limit = 40) {
       const [metaPart, statPart = ''] = trimmed.split('\x1d');
       const [hash, shortHash, date, relativeDate, author, email, sigStatus, subject, body = ''] = metaPart.split('\x1f');
       const statLine = (statPart.split('\n').find((l) => l.includes('changed')) || '').trim();
-      // Extract compact drafting telemetry trailers if present
-      const telemetryLines = body
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.startsWith('Drafting-'));
+      // Extract compact drafting telemetry & presence trailers if present
+      const bodyLines = body.split('\n').map((l) => l.trim());
+      const telemetryLines = bodyLines.filter((l) => l.startsWith('Drafting-'));
+      const presenceLine = bodyLines.find((l) => l.startsWith('Author-Presence:')) || '';
+      const presence = presenceLine.includes('macOS-Touch-ID')
+        ? 'touchid'
+        : presenceLine.includes('macOS-Passcode')
+          ? 'passcode'
+          : presenceLine.includes('Backup-Password')
+            ? 'backup-password'
+            : '';
       entries.push({
         hash,
         shortHash,
@@ -550,6 +584,7 @@ export async function commitLog(dir, limit = 40) {
         sigStatus: sigStatus || 'N',
         signed: Boolean(sigStatus && sigStatus !== 'N'),
         verified: sigStatus === 'G',
+        presence,
         subject,
         telemetry: telemetryLines,
         stat: statLine,

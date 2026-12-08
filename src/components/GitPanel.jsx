@@ -36,7 +36,7 @@ function DiffViewer({ title, subtitle, diff, onClose }) {
                 let cls = 'text-parchment-300';
                 if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('commit ')) {
                   cls = 'font-semibold text-brass-200';
-                } else if (line.startsWith('Good "git" signature') || line.startsWith('Drafting-')) {
+                } else if (line.startsWith('Good "git" signature') || line.startsWith('Drafting-') || line.startsWith('Author-Presence:')) {
                   cls = 'text-verdigris-300';
                 } else if (line.startsWith('@@')) {
                   cls = 'bg-aether-700/20 text-aether-300';
@@ -80,7 +80,7 @@ export default function GitPanel({
   telemetry = null,
   onResetTelemetry,
 }) {
-  const { saveConfig } = useApp();
+  const { config, presence, saveConfig } = useApp();
   const [tab, setTab] = useState('changes');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
@@ -88,6 +88,8 @@ export default function GitPanel({
   const [log, setLog] = useState([]);
   const [loadingLog, setLoadingLog] = useState(false);
   const [diffModal, setDiffModal] = useState(null);
+  const [fallbackModal, setFallbackModal] = useState(null); // { andPush, reason }
+  const [fallbackPw, setFallbackPw] = useState('');
 
   // Remote, Identity & SSH Signing inputs
   const [repoName, setRepoName] = useState('');
@@ -240,29 +242,55 @@ export default function GitPanel({
   };
 
   const includeTelemetry = meta?.includeTelemetry !== false;
+  const requireTouchId = meta?.requireTouchId !== undefined ? Boolean(meta.requireTouchId) : Boolean(config?.requireTouchId);
+  const fallbackMode = config?.presenceFallbackMode || 'macos-passcode';
 
-  const handleCommit = (andPush = false) => runAction(andPush ? 'Committing & pushing…' : 'Committing…', async () => {
-    await flushSave?.();
-    const payloadTelemetry = includeTelemetry && telemetry
-      ? { ...telemetry, wordDelta: sessionDelta }
-      : null;
-    const res = await api.gitCommit(project, {
-      message: message.trim(),
-      stageAll: stageAllOnCommit,
-      telemetry: payloadTelemetry,
-    });
-    setMessage('');
-    onResetTelemetry?.();
-    const sigTag = res.commit?.signed ? ' (SSH signed)' : '';
-    if (andPush) {
-      await api.gitPush(project);
-      notify(`Committed ${res.commit?.shortHash || ''}${sigTag} and pushed to private remote.`);
-    } else {
-      notify(`Committed ${res.commit?.shortHash || ''}${sigTag}: ${res.commit?.subject || 'Saved'}`);
+  const handleCommit = async (andPush = false, opts = {}) => {
+    const label = opts.useFallback
+      ? 'Verifying emergency fallback & committing…'
+      : requireTouchId
+        ? (andPush ? 'Waiting for Touch ID to commit & push…' : 'Waiting for Touch ID fingerprint…')
+        : (andPush ? 'Committing & pushing…' : 'Committing…');
+    setBusy(label);
+    try {
+      await flushSave?.();
+      const payloadTelemetry = includeTelemetry && telemetry
+        ? { ...telemetry, wordDelta: sessionDelta }
+        : null;
+      const res = await api.gitCommit(project, {
+        message: message.trim(),
+        stageAll: stageAllOnCommit,
+        telemetry: payloadTelemetry,
+        useFallback: Boolean(opts.useFallback),
+        backupPassword: opts.backupPassword || '',
+      });
+      setMessage('');
+      setFallbackModal(null);
+      setFallbackPw('');
+      onResetTelemetry?.();
+      const tags = [
+        requireTouchId ? (opts.useFallback ? 'fallback verified' : 'Touch ID') : '',
+        res.commit?.signed ? 'SSH signed' : '',
+      ].filter(Boolean).join(' · ');
+      const suffix = tags ? ` (${tags})` : '';
+      if (andPush) {
+        await api.gitPush(project);
+        notify(`Committed ${res.commit?.shortHash || ''}${suffix} and pushed to private remote.`);
+      } else {
+        notify(`Committed ${res.commit?.shortHash || ''}${suffix}: ${res.commit?.subject || 'Saved'}`);
+      }
+      await onRefresh(false);
+      if (tab === 'log') loadLog();
+    } catch (e) {
+      if ((e.code === 'TOUCHID_FAILED' || e.code === 'TOUCHID_UNAVAILABLE') && fallbackMode !== 'none') {
+        setFallbackModal({ andPush, error: e.message });
+      } else {
+        notify(e.message, 'error');
+      }
+    } finally {
+      setBusy('');
     }
-    await onRefresh(false);
-    if (tab === 'log') loadLog();
-  });
+  };
 
   const handlePush = () => runAction('Pushing to remote…', async () => {
     await api.gitPush(project);
@@ -378,6 +406,11 @@ export default function GitPanel({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {requireTouchId && (
+              <span title="Touch ID fingerprint required on every commit" className="rounded border border-aether-400/40 bg-aether-700/15 px-1.5 py-0.5 font-mono text-[9px] text-aether-200">
+                👆 ID
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setTab('remote')}
@@ -462,6 +495,15 @@ export default function GitPanel({
               <span>
                 Auto-push to private remote{!status.remote ? ' (link remote first)' : ''}
               </span>
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-parchment-200" title="Prompts strictly for a fresh macOS Touch ID fingerprint (no password shortcut) on every commit">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                checked={requireTouchId}
+                onChange={(e) => onUpdateMeta?.({ requireTouchId: e.target.checked })}
+              />
+              <span>👆 Require Touch ID fingerprint every commit</span>
             </label>
           </div>
 
@@ -597,7 +639,7 @@ export default function GitPanel({
                 disabled={Boolean(busy) || !canCommit}
                 onClick={() => handleCommit(false)}
               >
-                {status.signing?.sshReady ? '🔑 Signed Commit' : 'Commit'}
+                {requireTouchId ? '👆 Touch ID Commit' : status.signing?.sshReady ? '🔑 Signed Commit' : 'Commit'}
               </button>
               {status.remote && (
                 <button
@@ -606,10 +648,20 @@ export default function GitPanel({
                   disabled={Boolean(busy) || !canCommit}
                   onClick={() => handleCommit(true)}
                 >
-                  Commit &amp; Push
+                  {requireTouchId ? '👆 Commit & Push' : 'Commit & Push'}
                 </button>
               )}
             </div>
+            {requireTouchId && fallbackMode !== 'none' && canCommit && (
+              <button
+                type="button"
+                className="btn-ghost w-full justify-center py-0.5 font-mono text-[10px] text-parchment-400 hover:text-brass-200"
+                disabled={Boolean(busy)}
+                onClick={() => setFallbackModal({ andPush: false, error: '' })}
+              >
+                Scanner unavailable? Use {fallbackMode === 'macos-passcode' ? 'macOS lock screen password' : 'backup password'}…
+              </button>
+            )}
             {status.remote && (
               <button
                 type="button"
@@ -647,13 +699,22 @@ export default function GitPanel({
                     className="w-full rounded border border-void-600 bg-void-900/60 p-2 text-left transition hover:border-aether-400/50 hover:bg-void-850"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         <span className="font-mono text-[11px] font-semibold text-brass-300">{c.shortHash}</span>
                         {c.verified ? (
                           <span className="rounded bg-verdigris-500/20 px-1 py-0.5 font-mono text-[9px] text-verdigris-300">✓ Verified</span>
                         ) : c.signed ? (
                           <span className="rounded bg-aether-700/35 px-1 py-0.5 font-mono text-[9px] text-aether-200">🔑 Signed</span>
                         ) : null}
+                        {c.presence === 'touchid' && (
+                          <span className="rounded bg-aura-700/40 px-1 py-0.5 font-mono text-[9px] text-aura-100">👆 Touch ID</span>
+                        )}
+                        {c.presence === 'passcode' && (
+                          <span className="rounded bg-brass-600/30 px-1 py-0.5 font-mono text-[9px] text-brass-200">🔐 Mac Passcode</span>
+                        )}
+                        {c.presence === 'backup-password' && (
+                          <span className="rounded bg-brass-600/30 px-1 py-0.5 font-mono text-[9px] text-brass-200">🔐 Backup Pass</span>
+                        )}
                       </div>
                       <span className="font-mono text-[10px] text-parchment-400" title={fmtDate(c.date)}>{c.relativeDate}</span>
                     </div>
@@ -677,9 +738,56 @@ export default function GitPanel({
         </div>
       )}
 
-      {/* SETUP TAB: SSH Signing, Private Remote & Author Identity */}
+      {/* SETUP TAB: Touch ID Presence, SSH Signing, Private Remote & Author Identity */}
       {tab === 'remote' && (
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2.5">
+          {/* Physical Author Presence (macOS Touch ID) */}
+          <section className="space-y-2 rounded border border-aura-400/35 bg-void-950/75 p-2.5">
+            <div className="flex items-center justify-between">
+              <div className="font-mono text-[10px] uppercase tracking-widest text-aura-200">
+                👆 Touch ID Author Presence
+              </div>
+              <span className={`font-mono text-[9px] ${requireTouchId ? 'text-verdigris-300' : 'text-parchment-400'}`}>
+                {requireTouchId ? 'REQUIRED' : 'OFF'}
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-parchment-400">
+              Prompts strictly for a fresh macOS fingerprint on every commit (no password button during normal commits) to affirm you are physically at your Mac.
+            </p>
+            <label className="flex items-center gap-2 text-[11px] text-parchment-200">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                checked={requireTouchId}
+                onChange={(e) => onUpdateMeta?.({ requireTouchId: e.target.checked })}
+              />
+              Require Touch ID on this manuscript
+            </label>
+            <div className="font-mono text-[10px] text-parchment-400">
+              Emergency fallback:{' '}
+              <span className="text-brass-200">
+                {fallbackMode === 'macos-passcode'
+                  ? 'macOS Lock Screen Password'
+                  : fallbackMode === 'custom-password'
+                    ? 'Custom Backup Password'
+                    : 'Disabled'}
+              </span>
+            </div>
+            {presence.available && (
+              <button
+                type="button"
+                className="btn btn-sm w-full"
+                disabled={Boolean(busy)}
+                onClick={() => runAction('Waiting for Touch ID…', async () => {
+                  await api.presenceTest({ useFallback: false });
+                  notify('Touch ID verified cleanly!');
+                })}
+              >
+                👆 Test Touch ID Prompt
+              </button>
+            )}
+          </section>
+
           {/* SSH Commit Signing */}
           <section className="space-y-2 rounded border border-aether-400/35 bg-void-950/75 p-2.5">
             <div className="flex items-center justify-between">
@@ -828,6 +936,64 @@ export default function GitPanel({
             </div>
             <button type="submit" className="btn btn-sm w-full" disabled={Boolean(busy)}>Save Local Identity</button>
           </form>
+        </div>
+      )}
+
+      {fallbackModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-4" onClick={() => setFallbackModal(null)}>
+          <div className="panel hud w-full max-w-md space-y-3 p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="hud-title">Emergency Scanner Fallback</div>
+            {fallbackModal.error && (
+              <div className="rounded border border-ember-500/40 bg-rust-700/25 px-2.5 py-1.5 text-xs text-ember-300">
+                Touch ID did not complete: {fallbackModal.error}
+              </div>
+            )}
+            {fallbackMode === 'macos-passcode' ? (
+              <>
+                <p className="text-xs leading-relaxed text-parchment-300">
+                  If your Touch ID sensor is unavailable, you can authorize this commit using your <strong className="text-brass-200">macOS lock screen password</strong> via Apple&apos;s native system prompt. The commit trailer will honestly record <code className="text-aether-300">macOS-Passcode (Touch-ID hardware fallback)</code>.
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button type="button" className="btn btn-sm" onClick={() => setFallbackModal(null)}>Cancel</button>
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm"
+                    disabled={Boolean(busy)}
+                    onClick={() => handleCommit(fallbackModal.andPush, { useFallback: true })}
+                  >
+                    🔐 Prompt macOS Lock Screen Password
+                  </button>
+                </div>
+              </>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCommit(fallbackModal.andPush, { useFallback: true, backupPassword: fallbackPw });
+                }}
+                className="space-y-3"
+              >
+                <p className="text-xs leading-relaxed text-parchment-300">
+                  Enter your custom Docuwriter backup password to authorize this commit. The commit trailer will record <code className="text-aether-300">Backup-Password (Touch-ID hardware fallback)</code>.
+                </p>
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  className="input text-xs"
+                  placeholder="Backup author password"
+                  value={fallbackPw}
+                  onChange={(e) => setFallbackPw(e.target.value)}
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="btn btn-sm" onClick={() => setFallbackModal(null)}>Cancel</button>
+                  <button type="submit" className="btn-primary btn-sm" disabled={Boolean(busy) || !fallbackPw}>
+                    🔐 Unlock &amp; Commit
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
 

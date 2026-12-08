@@ -44,6 +44,9 @@ export default function WriteSplash() {
   const [cfgGitEmail, setCfgGitEmail] = useState('');
   const [cfgSshEnabled, setCfgSshEnabled] = useState(false);
   const [cfgSshKey, setCfgSshKey] = useState('');
+  const [cfgRequireTouchId, setCfgRequireTouchId] = useState(false);
+  const [cfgFallbackMode, setCfgFallbackMode] = useState('macos-passcode');
+  const [cfgBackupPw, setCfgBackupPw] = useState('');
   const [sshKeys, setSshKeys] = useState([]);
 
   const load = useCallback(async () => {
@@ -67,6 +70,8 @@ export default function WriteSplash() {
     setCfgGitEmail(config.gitAuthorEmail || '');
     setCfgSshEnabled(Boolean(config.sshSigningEnabled));
     setCfgSshKey(config.sshSigningKey || '');
+    setCfgRequireTouchId(Boolean(config.requireTouchId));
+    setCfgFallbackMode(config.presenceFallbackMode || 'macos-passcode');
     setAuthor((cur) => cur || config.defaultAuthor || '');
   }, [config]);
 
@@ -114,7 +119,12 @@ export default function WriteSplash() {
         gitAuthorEmail: cfgGitEmail.trim(),
         sshSigningEnabled: cfgSshEnabled,
         sshSigningKey: cfgSshKey.trim(),
+        requireTouchId: cfgRequireTouchId,
+        presenceFallbackMode: cfgFallbackMode,
+        presenceConfigured: true,
+        ...(cfgBackupPw ? { backupPassword: cfgBackupPw } : {}),
       });
+      setCfgBackupPw('');
       setSettingsOpen(false);
       await load();
       notify('Local configuration saved outside the repository.');
@@ -248,8 +258,38 @@ export default function WriteSplash() {
                 ))}
               </select>
               <p className="mt-1 text-[11px] text-parchment-400">
-                Your private SSH key stays strictly in <code className="text-aether-300">~/.ssh/</code> (chmod 600) and is never stored inside any repository.
+                Your private SSH key stays strictly in <code className="text-aether-300">~/.ssh/</code> (chmod 600) or Apple Secure Enclave (Secretive) and is never stored inside any repository.
               </p>
+            </div>
+            <div className="md:col-span-2 rounded border border-aura-400/30 bg-void-950/60 p-3 space-y-2">
+              <label className="flex items-center gap-2 text-xs font-medium text-aura-200">
+                <input type="checkbox" className="accent-aura-500" checked={cfgRequireTouchId} onChange={(e) => setCfgRequireTouchId(e.target.checked)} />
+                👆 Require macOS Touch ID fingerprint on every commit (new manuscripts default)
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="label">Emergency Fallback (if scanner fails)</label>
+                  <select className="input text-xs" value={cfgFallbackMode} onChange={(e) => setCfgFallbackMode(e.target.value)}>
+                    <option value="macos-passcode">macOS Lock Screen Password (Recommended)</option>
+                    <option value="custom-password">Custom Docuwriter Backup Password</option>
+                    <option value="none">None (Touch ID strictly required)</option>
+                  </select>
+                </div>
+                {cfgFallbackMode === 'custom-password' && (
+                  <div>
+                    <label className="label">
+                      {config?.hasBackupPassword ? 'Replace Backup Password (optional)' : 'Set Backup Password (8+ chars)'}
+                    </label>
+                    <input
+                      type="password"
+                      className="input text-xs"
+                      value={cfgBackupPw}
+                      onChange={(e) => setCfgBackupPw(e.target.value)}
+                      placeholder={config?.hasBackupPassword ? 'Leave blank to keep existing' : 'Enter backup password'}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

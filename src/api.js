@@ -7,7 +7,11 @@ async function req(method, url, body) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    const err = new Error(data?.error || `${res.status} ${res.statusText}`);
+    if (data?.code) err.code = data.code;
+    throw err;
+  }
   return data;
 }
 const q = (o) => new URLSearchParams(o).toString();
@@ -17,6 +21,8 @@ export const api = {
   config: () => req('GET', '/api/config'),
   saveConfig: (body) => req('PUT', '/api/config', body),
   openFolder: (which) => req('POST', '/api/open-folder', { which }),
+  presenceStatus: () => req('GET', '/api/presence/status'),
+  presenceTest: (body = {}) => req('POST', '/api/presence/test', body),
 
   // Manuscripts & native .md documents
   projects: () => req('GET', '/api/write/projects'),

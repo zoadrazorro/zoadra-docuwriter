@@ -44,7 +44,8 @@ export function writeUserConfig(patch) {
   const next = { ...cur };
   for (const k of [
     'manuscriptsDir', 'wikiUrl', 'wikiEnabled', 'defaultAuthor',
-    'gitAuthorName', 'gitAuthorEmail', 'sshSigningEnabled', 'sshSigningKey', 'python',
+    'gitAuthorName', 'gitAuthorEmail', 'sshSigningEnabled', 'sshSigningKey',
+    'requireTouchId', 'presenceFallbackMode', 'backupPasswordHash', 'presenceConfigured', 'python',
   ]) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
@@ -78,6 +79,12 @@ export function loadConfig(argv = process.argv.slice(2)) {
     gitAuthorEmail: String(file.gitAuthorEmail || '').trim(),
     sshSigningEnabled: Boolean(file.sshSigningEnabled),
     sshSigningKey: file.sshSigningKey ? path.resolve(expandHome(String(file.sshSigningKey).trim())) : '',
+    requireTouchId: Boolean(file.requireTouchId),
+    presenceFallbackMode: ['macos-passcode', 'custom-password', 'none'].includes(file.presenceFallbackMode)
+      ? file.presenceFallbackMode
+      : 'macos-passcode',
+    backupPasswordHash: String(file.backupPasswordHash || ''),
+    presenceConfigured: Boolean(file.presenceConfigured),
     allowedSignersPath: ALLOWED_SIGNERS_PATH,
     port: Number(arg('port') || process.env.PORT || file.port || 4848),
     host: arg('host') || (argv.includes('--lan') ? '0.0.0.0' : undefined) || process.env.HOST || file.host || '127.0.0.1',

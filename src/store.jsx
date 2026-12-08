@@ -5,6 +5,7 @@ const AppCtx = createContext(null);
 
 export function AppProvider({ children }) {
   const [config, setConfig] = useState(null);
+  const [presence, setPresence] = useState({ platform: '', available: false, biometry: 'none', reason: '' });
   const [wikiStatus, setWikiStatus] = useState({ enabled: false, url: '', connected: false, version: 0, pageCount: 0, categories: [] });
   const [wikiPages, setWikiPages] = useState([]);
   const [toast, setToast] = useState(null);
@@ -37,8 +38,12 @@ export function AppProvider({ children }) {
 
   const refreshConfig = useCallback(async () => {
     try {
-      const c = await api.config();
+      const [c, p] = await Promise.all([
+        api.config(),
+        api.presenceStatus().catch(() => null),
+      ]);
       setConfig(c);
+      if (p) setPresence(p);
       return c;
     } catch {
       return null;
@@ -48,6 +53,7 @@ export function AppProvider({ children }) {
   const saveConfig = useCallback(async (patch) => {
     const c = await api.saveConfig(patch);
     setConfig(c);
+    api.presenceStatus().then(setPresence).catch(() => {});
     await refreshWiki();
     return c;
   }, [refreshWiki]);
@@ -90,6 +96,7 @@ export function AppProvider({ children }) {
 
   const value = useMemo(() => ({
     config,
+    presence,
     refreshConfig,
     saveConfig,
     wikiStatus,
@@ -98,7 +105,7 @@ export function AppProvider({ children }) {
     resolveWiki,
     toast,
     notify,
-  }), [config, refreshConfig, saveConfig, wikiStatus, wikiPages, refreshWiki, resolveWiki, toast, notify]);
+  }), [config, presence, refreshConfig, saveConfig, wikiStatus, wikiPages, refreshWiki, resolveWiki, toast, notify]);
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

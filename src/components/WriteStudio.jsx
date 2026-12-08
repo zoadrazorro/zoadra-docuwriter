@@ -298,6 +298,9 @@ export default function WriteStudio() {
         const payloadTelemetry = wantTelemetry
           ? { ...telemetryRef.current, wordDelta: sessionDeltaRef.current }
           : null;
+        if (meta?.requireTouchId) {
+          notify('Checkpoint due — tap Touch ID on your Mac to sign this commit.');
+        }
         await api.gitCommit(project, {
           stageAll: true,
           message: `Auto-commit checkpoint (${stamp})`,
@@ -320,7 +323,7 @@ export default function WriteStudio() {
       }
     }, mins * 60 * 1000);
     return () => clearInterval(id);
-  }, [meta?.autoCommitMinutes, meta?.autoPush, meta?.includeTelemetry, project, flushSave, refreshGit, resetTelemetry, notify]);
+  }, [meta?.autoCommitMinutes, meta?.autoPush, meta?.includeTelemetry, meta?.requireTouchId, project, flushSave, refreshGit, resetTelemetry, notify]);
 
   // Patch current document (debounced by default, or immediate)
   const patchDoc = useCallback(async (patch, immediate = false) => {
@@ -816,6 +819,11 @@ export default function WriteStudio() {
                   {gitStatus?.signing?.sshReady && (
                     <span className="rounded bg-verdigris-500/15 px-1.5 py-0.5 text-verdigris-300" title="Commits are signed with your local SSH key">
                       🔑 SSH Signed
+                    </span>
+                  )}
+                  {meta?.requireTouchId && (
+                    <span className="rounded bg-aether-700/20 px-1.5 py-0.5 text-aether-200" title="Fresh Touch ID fingerprint required on every commit">
+                      👆 Touch ID
                     </span>
                   )}
                 </div>

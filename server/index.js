@@ -12,6 +12,11 @@ import { loadConfig, writeUserConfig, expandHome, APP_DIR } from './config.js';
 import { Writer } from './writer.js';
 import { registerWikiProxyRoutes } from './wikiProxy.js';
 import {
+  checkTouchIdStatus,
+  hashBackupPassword,
+  verifyAuthorPresence,
+} from './touchid.js';
+import {
   initRepo,
   repoStatus,
   fileDiff,
@@ -43,7 +48,7 @@ const wrap = (fn) => async (req, res) => {
     if (out !== undefined && !res.headersSent) res.json(out);
   } catch (e) {
     if (!e.status) console.error(e);
-    res.status(e.status || 500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message, ...(e.code ? { code: e.code } : {}) });
   }
 };
 
@@ -59,6 +64,10 @@ const publicConfigView = () => ({
   gitAuthorEmail: cfg.gitAuthorEmail,
   sshSigningEnabled: cfg.sshSigningEnabled,
   sshSigningKey: cfg.sshSigningKey,
+  requireTouchId: cfg.requireTouchId,
+  presenceFallbackMode: cfg.presenceFallbackMode,
+  hasBackupPassword: Boolean(cfg.backupPasswordHash),
+  presenceConfigured: cfg.presenceConfigured,
   userConfigPath: cfg.userConfigPath,
   port: cfg.port,
   python: cfg.python,
@@ -84,10 +93,38 @@ app.put('/api/config', wrap((req) => {
     const raw = String(b.sshSigningKey).trim();
     patch.sshSigningKey = raw ? path.resolve(expandHome(raw)) : '';
   }
+  if (b.requireTouchId !== undefined) patch.requireTouchId = Boolean(b.requireTouchId);
+  if (b.presenceFallbackMode !== undefined && ['macos-passcode', 'custom-password', 'none'].includes(b.presenceFallbackMode)) {
+    patch.presenceFallbackMode = b.presenceFallbackMode;
+  }
+  if (b.presenceConfigured !== undefined) patch.presenceConfigured = Boolean(b.presenceConfigured);
+  if (b.backupPassword !== undefined && String(b.backupPassword) !== '') {
+    patch.backupPasswordHash = hashBackupPassword(String(b.backupPassword));
+  }
+  if (b.clearBackupPassword === true) {
+    patch.backupPasswordHash = '';
+  }
   writeUserConfig(patch);
   cfg = { ...cfg, ...patch };
   return publicConfigView();
 }));
+
+app.get('/api/presence/status', wrap(async () => ({
+  ...(await checkTouchIdStatus()),
+  requireTouchId: cfg.requireTouchId,
+  presenceFallbackMode: cfg.presenceFallbackMode,
+  hasBackupPassword: Boolean(cfg.backupPasswordHash),
+  presenceConfigured: cfg.presenceConfigured,
+})));
+
+app.post('/api/presence/test', wrap((req) => verifyAuthorPresence({
+  requireTouchId: true,
+  fallbackMode: req.body?.fallbackMode || cfg.presenceFallbackMode,
+  useFallback: Boolean(req.body?.useFallback),
+  backupPassword: req.body?.backupPassword || '',
+  storedHash: cfg.backupPasswordHash,
+  reason: 'Verify Touch ID setup for Zoadra Docuwriter',
+})));
 
 // ---- open folder on macOS/Windows/Linux ----
 function openExternal(target) {
@@ -221,8 +258,36 @@ app.post('/api/git/unstage', wrap((req) => {
   return unstageFiles(dir, req.body?.paths || [], Boolean(req.body?.all));
 }));
 
-app.post('/api/git/commit', wrap((req) => {
-  const dir = writer.projectDir(q(req, 'project'));
+app.post('/api/git/commit', wrap(async (req) => {
+  const project = q(req, 'project');
+  const dir = writer.projectDir(project);
+  // Read manuscript meta to check whether Touch ID author presence is required
+  let projMeta = {};
+  try {
+    const mf = fs.existsSync(path.join(dir, 'manuscript.json')) ? path.join(dir, 'manuscript.json') : path.join(dir, 'project.json');
+    projMeta = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  } catch { /* ignore */ }
+  const mustVerify = projMeta.requireTouchId !== undefined ? Boolean(projMeta.requireTouchId) : Boolean(cfg.requireTouchId);
+  let presenceTrailer = '';
+  if (mustVerify) {
+    // Only prompt Touch ID if there is actually something to commit!
+    const preSt = await repoStatus(dir);
+    const willStage = Boolean(req.body?.stageAll) || Boolean(req.body?.files?.length);
+    if (preSt.files.length === 0 || (!willStage && preSt.stagedCount === 0)) {
+      const e = new Error('Nothing staged to commit. Stage changes or enable "Stage all".');
+      e.status = 400;
+      throw e;
+    }
+    const p = await verifyAuthorPresence({
+      requireTouchId: true,
+      fallbackMode: cfg.presenceFallbackMode,
+      useFallback: Boolean(req.body?.useFallback),
+      backupPassword: req.body?.backupPassword || '',
+      storedHash: cfg.backupPasswordHash,
+      reason: `Confirm physical author presence to sign commit for "${project}"`,
+    });
+    presenceTrailer = p.trailer;
+  }
   return commitChanges(dir, {
     message: req.body?.message,
     stageAll: Boolean(req.body?.stageAll),
@@ -230,6 +295,7 @@ app.post('/api/git/commit', wrap((req) => {
     authorName: req.body?.authorName || '',
     authorEmail: req.body?.authorEmail || '',
     telemetry: req.body?.telemetry || null,
+    presenceTrailer,
   });
 }));
 
