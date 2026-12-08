@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import { useApp } from '../store.jsx';
+import SecretiveStatus, { RescanKeysButton } from './SecretiveStatus.jsx';
 
 const slugPreview = (title) => String(title || '')
   .normalize('NFKD')
@@ -48,6 +49,8 @@ export default function WriteSplash() {
   const [cfgFallbackMode, setCfgFallbackMode] = useState('macos-passcode');
   const [cfgBackupPw, setCfgBackupPw] = useState('');
   const [sshKeys, setSshKeys] = useState([]);
+  const [secretive, setSecretive] = useState(null);
+  const [rescanning, setRescanning] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -75,10 +78,38 @@ export default function WriteSplash() {
     setAuthor((cur) => cur || config.defaultAuthor || '');
   }, [config]);
 
+  const loadSshKeys = useCallback(async () => {
+    const r = await api.gitSshKeys();
+    setSshKeys(r.keys || []);
+    setSecretive(r.secretive || null);
+    return r;
+  }, []);
+
   useEffect(() => {
     if (!settingsOpen) return;
-    api.gitSshKeys().then((r) => setSshKeys(r.keys || [])).catch(() => {});
-  }, [settingsOpen]);
+    loadSshKeys().catch(() => {});
+  }, [settingsOpen, loadSshKeys]);
+
+  const rescanKeys = async () => {
+    setRescanning(true);
+    try {
+      const r = await loadSshKeys();
+      const sec = r.secretive || {};
+      notify(sec.agentRunning
+        ? `Secretive connected — ${sec.keyCount} Secure Enclave key${sec.keyCount === 1 ? '' : 's'} detected.`
+        : sec.installed ? 'Secretive is installed but not running. Open Secretive and rescan.' : `Found ${(r.keys || []).length} signing key(s).`);
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setRescanning(false);
+    }
+  };
+
+  const switchToSecretive = (pubPath) => {
+    setCfgSshKey(pubPath);
+    setCfgSshEnabled(true);
+    notify('Secretive key selected. Click Save Local Settings to make it the default for new manuscripts.');
+  };
 
   const slug = useMemo(() => slugPreview(title), [title]);
 
@@ -237,18 +268,28 @@ export default function WriteSplash() {
                   🛡️ Recommended: Secretive Secure Enclave ↗
                 </a>
               </div>
-              <select
-                className="input font-mono text-xs"
-                value={cfgSshKey}
-                onChange={(e) => setCfgSshKey(e.target.value)}
-              >
-                <option value="">— Choose a public SSH key (.pub — Secure Enclave or ~/.ssh/) —</option>
-                {sshKeys.map((k) => (
-                  <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
-                    {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
-                  </option>
-                ))}
-              </select>
+              <SecretiveStatus
+                secretive={secretive}
+                keys={sshKeys}
+                activeKeyPath={cfgSshKey}
+                onSwitch={switchToSecretive}
+                busy={rescanning}
+              />
+              <div className="flex gap-2">
+                <select
+                  className="input min-w-0 flex-1 font-mono text-xs"
+                  value={cfgSshKey}
+                  onChange={(e) => setCfgSshKey(e.target.value)}
+                >
+                  <option value="">— Choose a public SSH key (.pub — Secure Enclave or ~/.ssh/) —</option>
+                  {sshKeys.map((k) => (
+                    <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
+                      {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate && k.source !== 'secretive' ? ' [no private key]' : ''}
+                    </option>
+                  ))}
+                </select>
+                <RescanKeysButton onRescan={rescanKeys} busy={rescanning} />
+              </div>
               <p className="text-[11px] text-parchment-400">
                 For cryptographic hardware-enforced Touch ID on every signature, choose a Touch-ID-locked Secure Enclave key in Secretive (or a FIDO2 <code className="text-aether-300">sk-ssh</code> key). Passphrase-protected software keys can also be generated inside each manuscript&apos;s <strong>Git → Setup</strong> tab.
               </p>

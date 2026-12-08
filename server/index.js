@@ -30,7 +30,8 @@ import {
   pushRepo,
   createPrivateGithubRepo,
   setLocalIdentity,
-  listLocalSshPublicKeys,
+  getSshKeyInventory,
+  verifyLiveHardwareKey,
   generateSshSigningKey,
   registerGithubSigningKey,
   setRepoSigning,
@@ -258,8 +259,8 @@ app.post('/api/git/init', wrap((req) => {
   });
 }));
 
-app.get('/api/git/ssh-keys', wrap(() => ({
-  keys: listLocalSshPublicKeys(),
+app.get('/api/git/ssh-keys', wrap(async () => ({
+  ...(await getSshKeyInventory()),
   defaultKey: cfg.sshSigningKey,
   defaultEnabled: cfg.sshSigningEnabled,
 })));
@@ -274,7 +275,7 @@ app.post('/api/git/ssh-keygen', wrap(async (req) => {
     writeUserConfig({ sshSigningKey: res.pubPath, sshSigningEnabled: true });
     cfg = { ...cfg, sshSigningKey: res.pubPath, sshSigningEnabled: true };
   }
-  return { ...res, keys: listLocalSshPublicKeys() };
+  return { ...res, ...(await getSshKeyInventory()) };
 }));
 
 app.post('/api/git/timestamp', wrap((req) => {
@@ -339,6 +340,12 @@ app.post('/api/git/commit', wrap(async (req) => {
   const mustVerify = projMeta.requireTouchId !== undefined ? Boolean(projMeta.requireTouchId) : Boolean(cfg.requireTouchId);
   const isHardwareKey = Boolean(preSt.signing?.sshReady && preSt.signing?.hardwareBacked);
   let presenceTrailer = '';
+
+  if (preSt.signing?.sshReady && preSt.signing?.keyProvider === 'secretive') {
+    // Anti-spoofing: re-confirm right before stamping that Secretive's live agent serves this exact key.
+    // Throws a clear error if Secretive is closed or the .pub is not a real Secure Enclave key.
+    await verifyLiveHardwareKey(preSt.signing.keyPath);
+  }
 
   if (isHardwareKey) {
     // Hardware-gated key (Apple Secure Enclave via Secretive or FIDO2 sk-ssh):

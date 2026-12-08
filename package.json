@@ -1,6 +1,6 @@
 {
   "name": "zoadra-docuwriter",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Standalone manuscript writing studio with line-by-line auditable Markdown Git provenance, standard novel submission DOCX formatting, and an optional local external wiki hook.",
   "author": "Zoadra J. Zorro",
   "os": [
@@ -16,6 +16,7 @@
     "serve": "node server/index.js --no-open",
     "electron": "npm run build && electron .",
     "build:helpers": "bash scripts/build-macos-helpers.sh",
+    "verify:secretive": "node scripts/verify-secretive.mjs",
     "dist:mac": "npm run build && npm run build:helpers && electron-builder --mac dmg --arm64 --x64"
   },
   "build": {

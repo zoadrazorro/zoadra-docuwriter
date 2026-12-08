@@ -7,6 +7,7 @@
 //  - Server-side staged-diff consistency verification against editor telemetry
 //  - Independent RFC 3161 cryptographic timestamps stored in Git Notes (refs/notes/rfc3161)
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -64,21 +65,121 @@ async function git(dir, args, timeout = 30000, extraEnv = {}) {
 }
 
 const SECRETIVE_DIR = path.join(os.homedir(), 'Library', 'Containers', 'com.maxgoedjen.Secretive.SecretAgent', 'Data');
-const SECRETIVE_PUBS = path.join(SECRETIVE_DIR, 'PublicKeys');
 const SECRETIVE_SOCK = path.join(SECRETIVE_DIR, 'socket.ssh');
+// Readable mirror of the public halves of Secretive's Secure Enclave keys. macOS TCC blocks other apps
+// (and git / ssh-keygen / gh) from reading Secretive's container, so we fetch public keys from its live
+// agent socket with `ssh-add -L` and copy them here. Private keys never leave the Secure Enclave.
+export const SECRETIVE_MIRROR_DIR = path.join(USER_CONFIG_DIR, 'secretive-keys');
+const SECRETIVE_APP_PATHS = [
+  '/Applications/Secretive.app',
+  path.join(os.homedir(), 'Applications', 'Secretive.app'),
+];
+
+const isUnder = (p, dir) => p === dir || p.startsWith(dir + path.sep);
+
+export function isSecretiveKeyPath(keyPath = '') {
+  if (!keyPath) return false;
+  const resolved = path.resolve(expandHome(String(keyPath)));
+  return isUnder(resolved, SECRETIVE_DIR) || isUnder(resolved, SECRETIVE_MIRROR_DIR);
+}
 
 function signingEnvForKey(keyPath) {
-  if (keyPath && keyPath.startsWith(SECRETIVE_DIR) && fs.existsSync(SECRETIVE_SOCK)) {
-    return { SSH_AUTH_SOCK: SECRETIVE_SOCK };
-  }
+  // Always route Secretive keys through Secretive's agent socket. We do not pre-check the socket with
+  // fs here: if Secretive is closed, signing fails and commitChanges() explains why.
+  if (isSecretiveKeyPath(keyPath)) return { SSH_AUTH_SOCK: SECRETIVE_SOCK };
   return {};
+}
+
+// "<type> <base64>" identity of an OpenSSH public key line, ignoring the comment.
+function keyIdentity(line = '') {
+  const parts = String(line).trim().split(/\s+/);
+  return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : '';
+}
+
+function readPubLine(filePath) {
+  return fs.readFileSync(filePath, 'utf8').trim().split('\n')[0] || '';
+}
+
+// Ask Secretive's live agent which public keys it serves. `ssh-add -L` only lists public keys,
+// so this never triggers a Touch ID prompt and needs no Full Disk Access.
+export async function querySecretiveAgent() {
+  const installed = SECRETIVE_APP_PATHS.some((p) => fs.existsSync(p));
+  try {
+    const r = await runCmd('ssh-add', ['-L'], os.homedir(), 5000, { SSH_AUTH_SOCK: SECRETIVE_SOCK });
+    const keys = r.stdout.split('\n').map((l) => l.trim()).filter((l) => /^(ssh-|sk-ssh-|ecdsa-|sk-ecdsa-)/.test(l))
+      .map((line) => {
+        const parts = line.split(/\s+/);
+        return { line, type: parts[0], b64: parts[1], comment: parts.slice(2).join(' '), identity: keyIdentity(line) };
+      });
+    return { installed: installed || keys.length > 0, agentRunning: true, keys, error: '' };
+  } catch (e) {
+    // Exit 1 = agent reachable but holding no identities; exit 2 = could not connect.
+    if (e.code === 1) return { installed: true, agentRunning: true, keys: [], error: '' };
+    return { installed, agentRunning: false, keys: [], error: String(e.message || '') };
+  }
+}
+
+function mirrorFileName(key) {
+  const sha8 = crypto.createHash('sha256').update(Buffer.from(key.b64, 'base64')).digest('hex').slice(0, 8);
+  const base = String(key.comment || '').split('@')[0].replace(/^\d+\+/, '');
+  const label = base.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40) || 'secretive';
+  return `${label}-${sha8}.pub`;
+}
+
+// Copy each live Secretive public key into ~/.zoadra-docuwriter/secretive-keys/<label>-<sha8>.pub.
+function mirrorSecretiveKeys(agentKeys) {
+  if (!agentKeys.length) return [];
+  fs.mkdirSync(SECRETIVE_MIRROR_DIR, { recursive: true, mode: 0o700 });
+  return agentKeys.map((key) => {
+    const pubPath = path.join(SECRETIVE_MIRROR_DIR, mirrorFileName(key));
+    const content = `${key.line}\n`;
+    let current = null;
+    try { current = fs.readFileSync(pubPath, 'utf8'); } catch { /* new */ }
+    if (current !== content) fs.writeFileSync(pubPath, content, { encoding: 'utf8', mode: 0o644 });
+    return { ...key, pubPath };
+  });
+}
+
+// Anti-spoofing: a key only earns the Secretive hardware tier while Secretive's live agent serves
+// exactly the same "<type> <base64>". A software .pub dropped into secretive-keys/ is rejected.
+export async function verifyLiveHardwareKey(keyPath, pubLine = '') {
+  const resolved = path.resolve(expandHome(String(keyPath || '')));
+  if (!isSecretiveKeyPath(resolved)) {
+    throw httpError(400, 'This key is not a Secretive (Apple Secure Enclave) key.', { code: 'NOT_SECRETIVE' });
+  }
+  let line = pubLine;
+  if (!line) {
+    try {
+      line = readPubLine(resolved);
+    } catch (e) {
+      if (e.code === 'EPERM' || e.code === 'EACCES') {
+        throw httpError(400, 'macOS blocks reading keys inside Secretive\'s container. Click ↻ Rescan Keys and choose the Secretive key listed there.', { code: 'SECRETIVE_TCC' });
+      }
+      throw httpError(404, `Secretive public key not found at ${resolved}. Click ↻ Rescan Keys.`, { code: 'SECRETIVE_KEY_MISSING' });
+    }
+  }
+  const identity = keyIdentity(line);
+  const agent = await querySecretiveAgent();
+  if (!agent.agentRunning) {
+    throw httpError(400, 'Secretive is not running, so its Secure Enclave key cannot sign. Open Secretive on your Mac and try again.', { code: 'SECRETIVE_OFFLINE' });
+  }
+  const match = agent.keys.find((k) => k.identity === identity);
+  if (!identity || !match) {
+    throw httpError(400, `${path.basename(resolved)} is not a key served by Secretive's Secure Enclave agent. It was rejected as a hardware key. Click ↻ Rescan Keys and choose a key that Secretive lists.`, { code: 'SECRETIVE_KEY_NOT_LIVE' });
+  }
+  return { ok: true, resolved, line, identity, agentKey: match };
 }
 
 export function classifySigningKey(keyPath = '', pubLine = '') {
   const resolved = keyPath ? path.resolve(expandHome(String(keyPath))) : '';
-  const line = pubLine || (resolved && fs.existsSync(resolved) ? fs.readFileSync(resolved, 'utf8').trim().split('\n')[0] || '' : '');
+  let line = pubLine;
+  if (!line && resolved) {
+    try { line = readPubLine(resolved); } catch { line = ''; }
+  }
   const keyType = (line.split(/\s+/)[0] || '').trim();
-  if (resolved && resolved.startsWith(SECRETIVE_DIR)) {
+  // Path-only classification. Callers that stamp hardware presence must also call
+  // verifyLiveHardwareKey() (getRepoSigningStatus does this for Secretive keys).
+  if (resolved && isSecretiveKeyPath(resolved)) {
     return {
       tier: 'hardware-biometric',
       provider: 'secretive',
@@ -146,60 +247,116 @@ export async function setLocalIdentity(dir, name, email) {
 }
 
 // ---------- SSH Commit Signing (private key ALWAYS stays in ~/.ssh/ or Apple Secure Enclave) ----------
-export function listLocalSshPublicKeys() {
+function scanSshDir() {
   const keys = [];
-  const scanDir = (dirPath, source) => {
-    if (!fs.existsSync(dirPath)) return;
+  const dirPath = path.join(os.homedir(), '.ssh');
+  if (!fs.existsSync(dirPath)) return keys;
+  let names = [];
+  try { names = fs.readdirSync(dirPath).sort(); } catch { return keys; }
+  for (const name of names) {
+    if (!name.endsWith('.pub')) continue;
+    const pubPath = path.join(dirPath, name);
     try {
-      for (const name of fs.readdirSync(dirPath).sort()) {
-        if (!name.endsWith('.pub')) continue;
-        const pubPath = path.join(dirPath, name);
-        try {
-          const stat = fs.statSync(pubPath);
-          if (!stat.isFile()) continue;
-          const line = fs.readFileSync(pubPath, 'utf8').trim().split('\n')[0] || '';
-          const parts = line.split(/\s+/);
-          if (parts.length < 2) continue;
-          const privPath = pubPath.slice(0, -4);
-          const hasPrivate = source === 'secretive' ? fs.existsSync(SECRETIVE_SOCK) : fs.existsSync(privPath);
-          const cls = classifySigningKey(pubPath, line);
-          keys.push({
-            name: source === 'secretive' ? `[Secure Enclave] ${name}` : name,
-            pubPath,
-            source,
-            type: parts[0],
-            comment: parts.slice(2).join(' '),
-            hasPrivate,
-            hardwareBacked: cls.hardwareBacked,
-            tier: cls.tier,
-            providerLabel: cls.label,
-            publicKeyLine: line,
-          });
-        } catch { /* unreadable */ }
-      }
-    } catch { /* no access */ }
-  };
-  scanDir(SECRETIVE_PUBS, 'secretive');
-  scanDir(path.join(os.homedir(), '.ssh'), 'ssh');
+      if (!fs.statSync(pubPath).isFile()) continue;
+      const line = readPubLine(pubPath);
+      const parts = line.split(/\s+/);
+      if (parts.length < 2) continue;
+      const cls = classifySigningKey(pubPath, line);
+      keys.push({
+        name,
+        pubPath,
+        source: 'ssh',
+        type: parts[0],
+        comment: parts.slice(2).join(' '),
+        hasPrivate: fs.existsSync(pubPath.slice(0, -4)),
+        hardwareBacked: cls.hardwareBacked,
+        tier: cls.tier,
+        providerLabel: cls.label,
+        publicKeyLine: line,
+      });
+    } catch { /* unreadable */ }
+  }
   return keys;
 }
 
-export function validatePublicKeyPath(pubPath) {
-  const resolved = path.resolve(expandHome(String(pubPath || '').trim()));
-  if (!resolved.endsWith('.pub')) {
-    throw httpError(400, 'Select a public SSH key (.pub file inside ~/.ssh/ or Secretive), never a private key.');
+function secretiveEntry(pubPath, line, live) {
+  const parts = line.split(/\s+/);
+  const comment = parts.slice(2).join(' ');
+  return {
+    name: `[Secure Enclave] ${comment || path.basename(pubPath)}${live ? '' : ' (Secretive closed)'}`,
+    pubPath,
+    source: 'secretive',
+    type: parts[0],
+    comment,
+    hasPrivate: live, // the private key lives in the Secure Enclave; usable only while the agent serves it
+    live,
+    hardwareBacked: true,
+    tier: 'hardware-biometric',
+    providerLabel: 'Apple Secure Enclave (Secretive)',
+    publicKeyLine: line,
+  };
+}
+
+// Full inventory: live Secretive keys (mirrored to a readable folder) plus ~/.ssh/*.pub.
+export async function getSshKeyInventory() {
+  const agent = await querySecretiveAgent();
+  const keys = [];
+  if (agent.agentRunning) {
+    for (const k of mirrorSecretiveKeys(agent.keys)) keys.push(secretiveEntry(k.pubPath, k.line, true));
+  } else if (fs.existsSync(SECRETIVE_MIRROR_DIR)) {
+    // Secretive is closed: show previously mirrored keys, disabled, so the user knows to open it.
+    let names = [];
+    try { names = fs.readdirSync(SECRETIVE_MIRROR_DIR).sort(); } catch { /* ignore */ }
+    for (const name of names) {
+      if (!name.endsWith('.pub')) continue;
+      const pubPath = path.join(SECRETIVE_MIRROR_DIR, name);
+      try {
+        const line = readPubLine(pubPath);
+        if (line.split(/\s+/).length >= 2) keys.push(secretiveEntry(pubPath, line, false));
+      } catch { /* ignore */ }
+    }
   }
-  if (!fs.existsSync(resolved)) {
+  keys.push(...scanSshDir());
+  return {
+    keys,
+    secretive: {
+      installed: agent.installed,
+      agentRunning: agent.agentRunning,
+      keyCount: agent.keys.length,
+      mirrorDir: SECRETIVE_MIRROR_DIR,
+    },
+  };
+}
+
+export async function listLocalSshPublicKeys() {
+  return getSshKeyInventory();
+}
+
+export async function validatePublicKeyPath(pubPath) {
+  let resolved = path.resolve(expandHome(String(pubPath || '').trim()));
+  if (!resolved.endsWith('.pub')) {
+    throw httpError(400, 'Select a public SSH key (.pub file inside ~/.ssh/ or a Secretive key), never a private key.');
+  }
+  const isSecretive = isSecretiveKeyPath(resolved);
+  let line = '';
+  try {
+    line = readPubLine(resolved);
+  } catch (e) {
+    if (isSecretive && (e.code === 'EPERM' || e.code === 'EACCES')) {
+      throw httpError(400, 'macOS blocks reading keys inside Secretive\'s container. Click ↻ Rescan Keys and choose the Secretive key listed there.', { code: 'SECRETIVE_TCC' });
+    }
     throw httpError(404, `SSH public key not found at ${resolved}.`);
   }
-  const line = fs.readFileSync(resolved, 'utf8').trim().split('\n')[0] || '';
   if (!/^(ssh-|sk-ssh-|ecdsa-|sk-ecdsa-)/.test(line)) {
     throw httpError(400, 'That file does not look like a valid OpenSSH public key (.pub).');
   }
-  const isSecretive = resolved.startsWith(SECRETIVE_DIR);
   if (isSecretive) {
-    if (!fs.existsSync(SECRETIVE_SOCK)) {
-      throw httpError(400, 'Secretive agent socket was not found. Open Secretive on your Mac first.');
+    await verifyLiveHardwareKey(resolved, line);
+    if (isUnder(resolved, SECRETIVE_DIR)) {
+      // Legacy v1.1.0 path inside Secretive's container (readable only with Full Disk Access).
+      // git and ssh-keygen may still hit EPERM there, so switch to the readable mirror copy.
+      const [mirrored] = mirrorSecretiveKeys([{ line, b64: line.split(/\s+/)[1], comment: line.split(/\s+/).slice(2).join(' ') }]);
+      resolved = mirrored.pubPath;
     }
   } else {
     const privPath = resolved.slice(0, -4);
@@ -267,7 +424,7 @@ export async function generateSshSigningKey({
 }
 
 export async function registerGithubSigningKey(pubPath, title = 'Zoadra Docuwriter (Signing)') {
-  const { resolved } = validatePublicKeyPath(pubPath);
+  const { resolved } = await validatePublicKeyPath(pubPath);
   const gh = await checkGhStatus(os.homedir());
   if (!gh.available) throw httpError(400, 'GitHub CLI (gh) not found. Copy the public key into GitHub Settings → SSH and GPG keys → Signing Key.');
   if (!gh.authenticated) throw httpError(400, 'GitHub CLI not signed in. Run "gh auth login" or add the public key manually in GitHub Settings.');
@@ -306,6 +463,17 @@ export async function getRepoSigningStatus(dir) {
   const keyPath = await read('user.signingkey');
   const allowedSigners = await read('gpg.ssh.allowedSignersFile');
   const cls = keyPath ? classifySigningKey(keyPath) : { tier: 'none', provider: '', label: '', keyType: '', hardwareBacked: false };
+  // Secretive keys count as hardware-backed only while Secretive's live agent serves the same key.
+  let hardwareBacked = cls.hardwareBacked;
+  let hardwareError = '';
+  if (cls.provider === 'secretive') {
+    try {
+      await verifyLiveHardwareKey(keyPath);
+    } catch (e) {
+      hardwareBacked = false;
+      hardwareError = e.message;
+    }
+  }
   return {
     enabled,
     format: format || 'openpgp',
@@ -313,7 +481,9 @@ export async function getRepoSigningStatus(dir) {
     allowedSigners,
     repoAllowedSignersExists: fs.existsSync(path.join(dir, 'allowed_signers')),
     sshReady: enabled && format === 'ssh' && Boolean(keyPath),
-    hardwareBacked: cls.hardwareBacked,
+    hardwareBacked,
+    hardwareError,
+    keyProvider: cls.provider,
     keyTier: cls.tier,
     keyProviderLabel: cls.label,
   };
@@ -322,7 +492,7 @@ export async function getRepoSigningStatus(dir) {
 export async function setRepoSigning(dir, { enabled = false, keyPath = '', email = '' } = {}) {
   if (!isGitRepo(dir)) throw httpError(400, 'Initialize Git for this manuscript first.');
   if (enabled) {
-    const { resolved, line } = validatePublicKeyPath(keyPath);
+    const { resolved, line } = await validatePublicKeyPath(keyPath);
     const id = await getGitIdentity(dir);
     const signerEmail = String(email || id.email || '').trim();
     if (signerEmail) ensureAllowedSigner(signerEmail, line, dir);
@@ -721,10 +891,20 @@ export async function commitChanges(dir, {
   if (authorEmail) prefix.push('-c', `user.email=${authorEmail}`);
   const signEnv = signingEnvForKey(st.signing?.keyPath);
   if (st.signing?.sshReady && !signEnv.SSH_AUTH_SOCK) await ensureMacKeychainLoaded(dir);
+  // Fail early with a clear message if Secretive is closed or no longer serves the configured key.
+  if (st.signing?.sshReady && signEnv.SSH_AUTH_SOCK) await verifyLiveHardwareKey(st.signing.keyPath);
   try {
     await git(dir, [...prefix, 'commit', '-m', msg], 90000, signEnv);
   } catch (e) {
     const m = String(e.message || '');
+    if (signEnv.SSH_AUTH_SOCK) {
+      if (/agent refused operation/i.test(m)) {
+        throw httpError(400, 'Secretive did not sign: the Touch ID prompt was cancelled or failed (agent refused operation). Nothing was committed; try again.', { code: 'SECRETIVE_REFUSED' });
+      }
+      if (/connect(ing)? to agent|Connection refused|No such file or directory|Could not open a connection|No private key found/i.test(m)) {
+        throw httpError(400, 'Secretive is not running, so its Secure Enclave key cannot sign. Open Secretive on your Mac and try again.', { code: 'SECRETIVE_OFFLINE' });
+      }
+    }
     if (m.includes('ssh-keygen') || m.includes('signing') || m.includes('gpg') || m.includes('agent')) {
       throw httpError(400, `SSH commit signing failed: ${m}. If using a passphrase-protected key, load it into macOS Keychain via "ssh-add --apple-use-keychain <key>", or switch to Secretive (Apple Secure Enclave).`);
     }

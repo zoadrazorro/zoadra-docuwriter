@@ -71,7 +71,7 @@ When an editor, literary agent, or publisher audits a manuscript produced in Zoa
 
 Zoadra Docuwriter draws a strict, honest boundary between **cryptographically bound hardware presence** and **app-level workflow checks**:
 
-- **Gold Standard — Hardware-Biometric Signing Key ([Secretive](https://github.com/maxgoedjen/secretive) Secure Enclave or FIDO2 `sk-ssh`):** When you configure a Secure Enclave key in Secretive set to require Touch ID on every signature (or a FIDO2 hardware key), the hardware silicon itself refuses to sign any commit — even from Terminal — without a physical touch. Docuwriter auto-detects Secretive's `PublicKeys` and `socket.ssh`, routes `SSH_AUTH_SOCK` automatically, and is the **only** path that earns the `🛡️ Hardware Touch ID` badge (`Author-Presence: Hardware-Biometric-Key`).
+- **Gold Standard — Hardware-Biometric Signing Key ([Secretive](https://github.com/maxgoedjen/secretive) Secure Enclave or FIDO2 `sk-ssh`):** When you configure a Secure Enclave key in Secretive set to require Touch ID on every signature (or a FIDO2 hardware key), the hardware silicon itself refuses to sign any commit — even from Terminal — without a physical touch. Docuwriter asks Secretive's live agent (`socket.ssh`, via `ssh-add -L`) for its public keys, so no Full Disk Access is needed, and copies them to `~/.zoadra-docuwriter/secretive-keys/` where `git`, `ssh-keygen` and `gh` can read them. Before stamping the hardware trailer it re-checks that Secretive's agent still serves that exact key, so a software `.pub` dropped into that folder is rejected. It routes `SSH_AUTH_SOCK` automatically, and this is the **only** path that earns the `🛡️ Hardware Touch ID` badge (`Author-Presence: Hardware-Biometric-Key`).
 - **App-Level Touch ID Gate (Software `~/.ssh/` key):** When signing with a passphrase-protected software key in `~/.ssh/`, [`native/touchid.swift`](native/touchid.swift) invokes `.deviceOwnerAuthenticationWithBiometrics` (no password shortcut, `touchIDAuthenticationAllowableReuseDuration = 0`) right before committing. Because a software key can still be invoked outside the app, these commits are transparently labeled `Author-Presence: App-Touch-ID-Gate (software-key; not hardware-bound)` — never presented as hardware-bound.
 - **Honest emergency hardware fallback:** Configured during First-Run Setup in case a Mac's Touch ID sensor fails. Defaults to the **macOS Lock Screen Password** (verified natively via Apple `LocalAuthentication`; Docuwriter never sees or stores your Mac password) or an optional local salted-`scrypt` backup password, and explicitly stamps `Author-Presence: macOS-Passcode (Touch-ID hardware fallback)`.
 - **Missing trailers:** Because `requireTouchId` is configurable per manuscript in `manuscript.json`, auditors should treat any commit lacking a verified signature and `Author-Presence` trailer as **unverified for physical presence**.
@@ -141,8 +141,8 @@ Standard exports to `.docx`, `.pdf`, `.odt`, `.rtf`, `.md`, and `.txt` are also 
 
 Download the pre-packaged **Zoadra Docuwriter.app** desktop wrapper (Electron + embedded server + precompiled universal Touch ID binary — **no Node.js or Xcode Command Line Tools required**) from the **[GitHub Releases page](https://github.com/zoadrazorro/zoadra-docuwriter/releases/latest)**:
 
-- **Apple Silicon Macs (M1 / M2 / M3 / M4):** `Zoadra-Docuwriter-1.1.0-arm64.dmg`
-- **Intel Macs (Touch Bar / Touch ID):** `Zoadra-Docuwriter-1.1.0-x64.dmg`
+- **Apple Silicon Macs (M1 / M2 / M3 / M4):** `Zoadra-Docuwriter-1.1.1-arm64.dmg`
+- **Intel Macs (Touch Bar / Touch ID):** `Zoadra-Docuwriter-1.1.1-x64.dmg`
 
 1. Open the `.dmg` and drag **Zoadra Docuwriter.app** into **Applications**.
 2. **First launch (unsigned open-source build):** Because this open-source app is not signed with a paid Apple Developer ID notarization certificate, macOS Gatekeeper may block the first launch. Either **Right-click → Open** on `Zoadra Docuwriter.app`, or clear the download quarantine flag once in Terminal:
@@ -208,7 +208,7 @@ On first launch at `http://localhost:4848`, the **First-Run Physical Author Pres
 > **Your private SSH key never enters any repository.** Never copy a private key into `zoadra-docuwriter`, a manuscript folder, or `.env`. Docuwriter enforces `.pub`-only paths in code (`validatePublicKeyPath`) and keeps private keys strictly inside `~/.ssh/` (`chmod 600`) or Apple's Secure Enclave ([Secretive](https://github.com/maxgoedjen/secretive)).
 
 1. Open **⚙ Local Settings** on the Manuscripts Lobby (or **Git → Setup** inside any manuscript).
-2. Choose an existing `~/.ssh/*.pub` key (or a Secretive Secure Enclave key), or click **＋ Generate Signing Key** to create a dedicated Ed25519 key in `~/.ssh/`.
+2. Choose an existing `~/.ssh/*.pub` key (or a Secretive Secure Enclave key — with Secretive open, the panel shows **✓ Secretive connected** and a **🛡️ Switch to Secretive Key** button; click **↻ Rescan Keys** after adding a key in Secretive), or click **＋ Generate Signing Key** to create a dedicated Ed25519 key in `~/.ssh/`.
    - If your existing key uses a macOS Keychain passphrase (`ssh-add --apple-use-keychain ~/.ssh/id_ed25519`), Docuwriter automatically runs `ssh-add --apple-load-keychain` on macOS before signed commits so it stays unlocked across reboots.
 3. Register the **public** `.pub` key on GitHub as a **Signing Key** *(GitHub separates Authentication Keys from Signing Keys)*:
    - Click **Copy .pub** → **GitHub → Settings → SSH and GPG keys → New SSH key → Key type: `Signing Key`** → paste; *or*
@@ -340,7 +340,7 @@ npm run build
 | `/api/git/diff`, `/stage`, `/unstage` | `GET`, `POST` | Line-by-line unified diffs (including untracked `.md`) and file staging |
 | `/api/git/commit`, `/log` | `POST`, `GET` | Touch-ID-gated, SSH-signed commit with telemetry trailers + audit log & commit patches |
 | `/api/git/remote`, `/push`, `/github-private` | `POST` | Link private remote, push history, or create a strictly `--private` GitHub repository |
-| `/api/git/ssh-keys`, `/ssh-keygen`, `/ssh-register-github`, `/signing` | `GET`, `POST` | List `.pub` keys (`~/.ssh/` + Secretive), generate Ed25519 key, register GitHub Signing Key, configure repo signing |
+| `/api/git/ssh-keys`, `/ssh-keygen`, `/ssh-register-github`, `/signing` | `GET`, `POST` | List `.pub` keys (`~/.ssh/` + live Secretive agent) with `secretive: { installed, agentRunning, keyCount }`, generate Ed25519 key, register GitHub Signing Key, configure repo signing |
 | `/api/wiki/*` | `GET`, `POST` | Optional loopback proxy to an external local wiki (`/status`, `/pages`, `/page`, `/media-list`, `/media/*`, `/publish`) |
 
 </details>

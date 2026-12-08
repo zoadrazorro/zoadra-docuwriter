@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useApp } from '../store.jsx';
+import SecretiveStatus, { RescanKeysButton } from './SecretiveStatus.jsx';
 
 function DiffViewer({ title, subtitle, diff, onClose }) {
   const lines = useMemo(() => String(diff || '').replace(/\r\n/g, '\n').split('\n'), [diff]);
@@ -100,6 +101,7 @@ export default function GitPanel({
   const [idName, setIdName] = useState('');
   const [idEmail, setIdEmail] = useState('');
   const [sshKeys, setSshKeys] = useState([]);
+  const [secretive, setSecretive] = useState(null);
   const [selectedKey, setSelectedKey] = useState('');
   const [saveSigningDefault, setSaveSigningDefault] = useState(true);
   const [keygenOpen, setKeygenOpen] = useState(false);
@@ -126,8 +128,10 @@ export default function GitPanel({
     try {
       const r = await api.gitSshKeys();
       setSshKeys(r.keys || []);
+      setSecretive(r.secretive || null);
       setSelectedKey((cur) => cur || status?.signing?.keyPath || r.defaultKey || r.keys?.[0]?.pubPath || '');
-    } catch { /* ignore */ }
+      return r;
+    } catch { return null; }
   }, [status?.signing?.keyPath]);
 
   useEffect(() => {
@@ -374,14 +378,33 @@ export default function GitPanel({
     });
   };
 
-  const handleApplySigning = (enabled) => runAction(enabled ? 'Enabling SSH signing…' : 'Disabling SSH signing…', async () => {
-    await api.gitSigning(project, { enabled, keyPath: selectedKey, email: idEmail.trim() });
+  const handleApplySigning = (enabled, keyPath = selectedKey) => runAction(enabled ? 'Enabling SSH signing…' : 'Disabling SSH signing…', async () => {
+    await api.gitSigning(project, { enabled, keyPath, email: idEmail.trim() });
     if (saveSigningDefault) {
-      await saveConfig({ sshSigningEnabled: enabled, sshSigningKey: enabled ? selectedKey : '' });
+      await saveConfig({ sshSigningEnabled: enabled, sshSigningKey: enabled ? keyPath : '' });
     }
     await onRefresh(false);
-    notify(enabled ? 'SSH commit signing enabled (private key stays strictly in ~/.ssh/).' : 'SSH commit signing disabled for this manuscript.');
+    const isEnclave = sshKeys.some((k) => k.pubPath === keyPath && k.source === 'secretive');
+    notify(!enabled
+      ? 'SSH commit signing disabled for this manuscript.'
+      : isEnclave
+        ? 'SSH commit signing enabled with Apple Secure Enclave (Secretive). The private key never leaves the Secure Enclave.'
+        : 'SSH commit signing enabled (private key stays strictly in ~/.ssh/).');
   });
+
+  const handleRescanKeys = () => runAction('Rescanning signing keys…', async () => {
+    const r = await loadSshKeys();
+    if (!r) throw new Error('Could not rescan signing keys.');
+    const sec = r.secretive || {};
+    notify(sec.agentRunning
+      ? `Secretive connected — ${sec.keyCount} Secure Enclave key${sec.keyCount === 1 ? '' : 's'} detected.`
+      : sec.installed ? 'Secretive is installed but not running. Open Secretive and rescan.' : `Found ${(r.keys || []).length} signing key(s).`);
+  });
+
+  const handleSwitchToSecretive = (keyPath) => {
+    setSelectedKey(keyPath);
+    handleApplySigning(true, keyPath);
+  };
 
   const handleRegisterGithubKey = () => runAction('Registering public signing key on GitHub…', async () => {
     await api.gitSshRegisterGithub({ pubPath: selectedKey, title: 'Zoadra Docuwriter (Signing)' });
@@ -882,7 +905,7 @@ export default function GitPanel({
             </div>
             {isHardwareKey ? (
               <div className="rounded border border-verdigris-400/40 bg-verdigris-500/10 p-2 text-[11px] text-verdigris-300">
-                <strong>🛡️ Hardware-gated signing active ({status.signing.keyProviderLabel}).</strong> The biometric/hardware touch is cryptographically required to produce every signature — even outside Docuwriter.
+                <strong>🛡️ Hardware-gated signing active ({status.signing.keyProviderLabel}).</strong> The biometric/hardware touch is cryptographically required to produce every signature — even outside Docuwriter{status.signing.keyProvider === 'secretive' ? ', as long as Require Authentication is turned on for the key in Secretive' : ''}.
               </div>
             ) : (
               <div className="rounded border border-brass-500/35 bg-brass-600/10 p-2 text-[11px] leading-relaxed text-brass-200">
@@ -891,24 +914,40 @@ export default function GitPanel({
                 (<code className="text-[10px]">brew install --cask secretive</code>) and select a Touch-ID-locked Secure Enclave key below (or a FIDO2 <code className="text-[10px]">sk-ssh</code> key). Software keys in <code className="text-[10px]">~/.ssh/</code> only prove Mac-account signing + app-level checks.
               </div>
             )}
+            {status.signing?.sshReady && status.signing?.hardwareError && (
+              <div className="rounded border border-ember-500/50 bg-rust-700/20 p-2 text-[11px] leading-relaxed text-ember-300">
+                ⚠ {status.signing.hardwareError}
+              </div>
+            )}
             <p className="text-[11px] leading-relaxed text-parchment-400">
               Private keys stay strictly in Secure Enclave or <code className="text-aether-300">~/.ssh/</code>. Enabling signing also writes <code className="text-aether-300">./allowed_signers</code> into this manuscript repo so auditors can verify signatures immediately.
             </p>
 
+            <SecretiveStatus
+              secretive={secretive}
+              keys={sshKeys}
+              activeKeyPath={status.signing?.sshReady ? status.signing.keyPath : ''}
+              onSwitch={handleSwitchToSecretive}
+              busy={busy}
+            />
+
             <div>
               <label className="label">Local Public Key (.pub — Secure Enclave or ~/.ssh/)</label>
-              <select
-                className="input py-1 font-mono text-[11px]"
-                value={selectedKey}
-                onChange={(e) => setSelectedKey(e.target.value)}
-              >
-                <option value="">— Select an SSH public key —</option>
-                {sshKeys.map((k) => (
-                  <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
-                    {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="flex gap-1.5">
+                <select
+                  className="input min-w-0 flex-1 py-1 font-mono text-[11px]"
+                  value={selectedKey}
+                  onChange={(e) => setSelectedKey(e.target.value)}
+                >
+                  <option value="">— Select an SSH public key —</option>
+                  {sshKeys.map((k) => (
+                    <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
+                      {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate && k.source !== 'secretive' ? ' [no private key]' : ''}
+                    </option>
+                  ))}
+                </select>
+                <RescanKeysButton onRescan={handleRescanKeys} busy={busy} />
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
