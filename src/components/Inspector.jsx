@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, STATUSES } from '../api.js';
 
 const fmtStamp = (s) => {
@@ -75,8 +76,8 @@ export default function Inspector({ project, doc, patch, onRestore, notify, word
           </ul>
         )}
       </div>
-      {view && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/80 p-6" onClick={() => setView(null)}>
+      {view && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/80 p-6 backdrop-blur-sm" onClick={() => setView(null)}>
           <div className="panel hud flex max-h-[85vh] w-full max-w-3xl flex-col p-4" onClick={(e) => e.stopPropagation()}>
             <div className="mb-2 flex items-center justify-between">
               <div className="hud-title flex-1">Snapshot · {fmtStamp(view.id)}</div>
@@ -87,7 +88,8 @@ export default function Inspector({ project, doc, patch, onRestore, notify, word
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto rounded bg-parchment-50 p-6 font-serif text-[17px] text-void-900 [&_h1]:text-2xl [&_h1]:font-bold [&_p]:mb-3" dangerouslySetInnerHTML={{ __html: view.html || '' }} />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

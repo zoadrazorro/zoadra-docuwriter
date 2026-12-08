@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Standalone manuscript writing studio with line-by-line auditable Markdown Git provenance, standard novel submission DOCX formatting, and an optional local external wiki hook.",
   "author": "Zoadra J. Zorro",
+  "os": [
+    "darwin"
+  ],
   "type": "module",
   "license": "MIT",
   "scripts": {

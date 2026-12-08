@@ -1,69 +1,324 @@
+<div align="center">
+
+<img src="public/quill.svg" alt="Zoadra Docuwriter" width="76" height="76" />
+
 # Zoadra Docuwriter
 
-A local-first manuscript writing studio designed for **auditable, human-drafted prose** stored as clean Markdown files in per-manuscript private Git repositories—with an optional left-side hook to connect to an externally running local worldbuilding wiki.
+**A macOS-native manuscript writing studio engineered for publisher-auditable, human-written prose — pairing pure Markdown Git ledgers, Touch ID physical-presence verification, SSH commit signing, and one-click Standard Novel Manuscript DOCX export.**
 
-> **Transparency note:** This writing tool itself is openly developed with AI assistance ("vibe coded") in this public repository so anyone can inspect how it works. Individual manuscripts live in **separate, private Git repositories** on the author's machine, where every scene and chapter is saved as plain `.md` text with line-by-line Git commit history suitable for editorial or publisher provenance audits.
+[![macOS Only — Touch ID](https://img.shields.io/badge/platform-macOS%20Only%20(Touch%20ID)-000000?style=for-the-badge&logo=apple&logoColor=white)](#-macos-setup--quick-start)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4bbf94?style=for-the-badge)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](#-prerequisites-macos)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#-prerequisites-macos)
+[![Swift LocalAuthentication](https://img.shields.io/badge/Touch%20ID-Swift%20LocalAuthentication-F05138?style=for-the-badge&logo=swift&logoColor=white)](#2-physical-author-presence-macos-touch-id)
 
-## Key Features
+<br />
 
-- **Auditable Markdown on Disk:** Every chapter and scene is saved directly in the manuscript folder tree (`1 Inspiration` through `7 Final Manuscript`) as clean `.md` files with lightweight YAML frontmatter—no opaque binary formats or JSON HTML blobs. Every `git diff` is human-readable line by line.
-- **Built-in Per-Manuscript Git Provenance GUI:**
-  - Automatically initializes a dedicated Git repository (`main`) named after each manuscript, with a clean `.gitignore` excluding snapshots, trash, and compiled exports.
-  - Visual staging, **line-by-line unified diff viewer**, commit composer with word-count delta summaries, commit audit log viewer, and push controls directly in the studio.
-  - One-click **Create Private GitHub Repo** via the `gh` CLI (strictly `--private`), or connect any custom private Git remote URL.
-  - Optional **timed auto-commit checkpoints** (`5` / `10` / `15` / `30` min) + **auto-push** so GitHub's own server-side timestamps record your real-time drafting cadence.
-  - Optional **non-invasive Drafting Telemetry trailers** on commits (`Active-Minutes`, `Keystrokes`, `Backspaces`, `Pasted-Chars`, `Word-Delta` — numeric counts only, zero keylogging).
-  - **Physical Author Presence (macOS Touch ID):** Optionally require a **fresh macOS Touch ID fingerprint** (biometrics-only, no password shortcut, zero reuse window) before every commit—confirming the author is physically sitting at their Mac for each drafting checkpoint—with an explicit emergency fallback (macOS lock screen password or custom local backup password) if the fingerprint sensor ever fails.
-  - Optional **SSH Commit Signing** for GitHub's green **Verified** badge: private keys stay strictly inside `~/.ssh/` (`chmod 600`) or Apple's Secure Enclave ([Secretive](https://github.com/maxgoedjen/secretive)) and are never copied into any repository; only the `.pub` key path is written to local `.git/config` and `~/.zoadra-docuwriter/config.json`.
-- **Standard Novel Submission Manuscript DOCX Publishing:** One-click submission-ready `.docx` export formatted automatically to industry standard: US Letter (8.5" × 11"), 1-inch margins, 12pt Times New Roman (black), double-spaced with 0.5-inch first-line paragraph indents and zero extra blank lines between paragraphs, unnumbered Title Page (contact/agent info, approximate word count rounded to nearest thousand, genre, centered title and author/pen name), right-aligned ALL-CAPS running header (`LAST NAME / TITLE / Page #`) starting at page 1, fresh-page chapters, centered `#` or `* * *` scene breaks, and centered `The End` (named `Lastname_TITLE_YYYY-MM-DD.docx`).
-- **Rich Mode & Document Mode Editor:** Distraction-free TipTap drafting with scene breaks, page breaks, synopsis/status/target inspector, snapshots, and stdlib Python export/compile to Standard Manuscript `.docx`, `.docx`, `.odt`, `.pdf`, `.rtf`, `.md`, and `.txt`.
-- **Optional External Wiki Hook (Left Sidebar):**
-  - Connects over local HTTP (default `http://localhost:4747`, stored only in user-local `~/.zoadra-docuwriter/config.json`) to an externally running local wiki without ever bundling or exposing wiki content in this repository.
-  - Live **Supporting** panel organically surfaces matching reference articles as you type plain prose, plus an inline **Wiki Browser** and non-destructive phrase lookup — **without ever writing `[[wiki links]]` or wiki markup into your auditable manuscript `.md` files**. Works completely standalone when no wiki is connected.
+[![For Publishers & Agents](https://img.shields.io/badge/For%20Publishers%20%26%20Agents-Audit%20Safeguards-6b3be0?style=flat-square)](#-for-publishers-editors--literary-agents)
+[![macOS Quick Start](https://img.shields.io/badge/Quick%20Start-Run%20on%20macOS-14b4d9?style=flat-square)](#-macos-setup--quick-start)
+[![Manuscript DOCX](https://img.shields.io/badge/Export-Standard%20Manuscript%20DOCX-d2a347?style=flat-square)](#-standard-novel-submission-manuscript-docx)
+[![Developer Guide](https://img.shields.io/badge/Developers-Architecture%20%26%20API-4bbf94?style=flat-square)](#-developer-guide--architecture)
 
-## Quick Start
+<br />
+
+<img src="docs/screenshots/01-studio-git-provenance.png" alt="Zoadra Docuwriter Writing Studio with Live Git Provenance, Touch ID Commit Gate, SSH Signing, and Drafting Telemetry" width="100%" />
+
+</div>
+
+---
+
+> [!IMPORTANT]
+> **Why macOS Only?**
+> Zoadra Docuwriter targets **macOS exclusively** (Apple Silicon and Intel Macs with Touch ID) because its physical author-presence verification invokes Apple's native [`LocalAuthentication`](native/touchid.swift) biometric framework directly — enforcing a **fresh Touch ID fingerprint** on every manuscript commit with Apple Keychain and Apple Secure Enclave integration.
+
+> [!NOTE]
+> **Open Tooling, Handwritten Prose (Transparency Statement)**
+> This open-source writing application itself is transparently developed with AI assistance ("vibe coded") in this public repository so anyone — authors, editors, and publishers — can inspect every line of code. **Individual manuscripts live in strictly separate, private Git repositories** on the author's Mac, containing pure human-drafted Markdown prose with zero bundled lore, zero wiki markup, and a complete, cryptographically signed, Touch-ID-gated revision history built specifically for editorial provenance audits.
+
+---
+
+## 🛡️ For Publishers, Editors & Literary Agents
+
+When an editor, literary agent, or publisher audits a manuscript produced in Zoadra Docuwriter, the author can grant read-only access to the manuscript's private Git repository. Every safeguard below is designed to make human drafting cadence, physical presence, and line-by-line revision history immediately inspectable using standard Git tooling — with no proprietary lock-in.
+
+### Five-Layer Authorship Provenance Architecture
+
+| Safeguard | What It Guarantees | Where to Inspect It |
+|---|---|---|
+| **1. Pure Prose Markdown (`.md`)** | Every chapter and scene is stored directly on disk across 7 drafting stages (`1 Inspiration` → `7 Final Manuscript`) as clean UTF-8 Markdown with lightweight YAML frontmatter. No opaque binary blobs, no HTML dumps, and **zero** wiki markup (`[[...]]` or local media URLs). | Any `.md` file and every `git diff` |
+| **2. Physical Author Presence (macOS Touch ID)** | Before a commit executes, [`native/touchid.swift`](native/touchid.swift) invokes Apple `LocalAuthentication` with `.deviceOwnerAuthenticationWithBiometrics`, `localizedFallbackTitle = ""` (no password button), and `touchIDAuthenticationAllowableReuseDuration = 0` — requiring a **fresh fingerprint touch at the Mac** on every single commit. | `Author-Presence:` commit trailer & `👆 Touch ID` Audit Log pill |
+| **3. Cryptographic SSH Commit Signatures** | Every commit can be signed via Git's native `gpg.format = ssh` using a private key kept strictly in `~/.ssh/` (`chmod 600`) or Apple's **Secure Enclave** ([Secretive](https://github.com/maxgoedjen/secretive)). GitHub independently verifies the signature against the author's registered Signing Key. | GitHub green **Verified** badge & `git log --show-signature` |
+| **4. Unforgeable Third-Party Timestamps** | Built-in **5 / 10 / 15 / 30-minute timed checkpoints** with optional **Auto-Push** continuously push signed commits to the author's private GitHub repository. While local `git commit` dates can theoretically be edited offline, **GitHub server receive timestamps cannot be backdated**. | GitHub repository push/commit activity & timeline |
+| **5. Non-Invasive Drafting Telemetry Trailers** | Counts-only session metrics (never logging typed characters) record human editing rhythm — active drafting minutes (auto-paused when idle > 90s), typing keystrokes, backspace/delete revisions, clipboard pasted characters (`Pasted-Chars: 0`), and net word delta. | `Drafting-*` standard Git commit trailers |
+
+<div align="center">
+<table>
+<tr>
+<td width="50%" align="center">
+<img src="docs/screenshots/02-audit-log-verified.png" alt="Audit Log showing Verified SSH signatures, Touch ID presence badges, and Drafting Telemetry" />
+<br />
+<sub><strong>Audit Log:</strong> Every commit displays its SSH verification state (<code>✓ Verified</code>), biometric presence (<code>👆 Touch ID</code>), and session telemetry.</sub>
+</td>
+<td width="50%" align="center">
+<img src="docs/screenshots/03-commit-signature-diff.png" alt="Signed commit patch viewer showing Good git signature, Author-Presence trailer, Drafting telemetry, and line-by-line diff" />
+<br />
+<sub><strong>Line-by-Line Signed Patch:</strong> Full <code>git show --show-signature</code> output with <code>Good "git" signature</code>, <code>Author-Presence</code>, telemetry trailers, and color-coded prose diffs.</sub>
+</td>
+</tr>
+</table>
+</div>
+
+### 2. Physical Author Presence (macOS Touch ID)
+
+To demonstrate that commits occur while the author is **physically seated at their Mac**, Zoadra Docuwriter compiles a minimal, zero-dependency Swift binary ([`native/touchid.swift`](native/touchid.swift)) on first use and caches it locally outside all repositories (`~/.zoadra-docuwriter/bin/touchid-auth`):
+
+- **Strict biometric-only normal flow:** Normal commits invoke `.deviceOwnerAuthenticationWithBiometrics` with no password fallback button and zero biometric reuse window — pressing your finger on the Touch ID sensor is required for **every commit** (manual commits, pushes, and timed checkpoints).
+- **Honest emergency hardware fallback:** Configured during First-Run Setup in case a Mac's Touch ID sensor fails or becomes unavailable. Defaults to the **macOS Lock Screen Password** (verified natively via Apple `LocalAuthentication`; Docuwriter never sees or stores your Mac password) or an optional local salted-`scrypt` backup password. Crucially, fallback commits are never disguised as biometric touches — they explicitly stamp `Author-Presence: macOS-Passcode (Touch-ID hardware fallback)` (or `Backup-Password (Touch-ID hardware fallback)`) so the audit trail remains completely truthful.
+- **Hardware-enforced silicon option:** For cryptographic signatures enforced directly inside Apple's Secure Enclave hardware, Docuwriter automatically detects public keys managed by [Secretive](https://github.com/maxgoedjen/secretive) alongside `~/.ssh/*.pub` and routes `SSH_AUTH_SOCK` automatically.
+
+<div align="center">
+<img src="docs/screenshots/06-touchid-first-run.png" alt="First-Run Author Presence Setup modal configuring Touch ID and macOS Lock Screen Password fallback" width="84%" />
+<br />
+<sub><strong>First-Run Setup:</strong> Detects macOS Touch ID hardware, lets you test your fingerprint immediately, and configures an honest emergency fallback if the sensor ever fails.</sub>
+</div>
+
+### Publisher Audit Commands (Verify Any Manuscript Locally)
+
+Once granted read access to a manuscript's private Git repository, an editor or technical reviewer can verify the entire history in seconds:
 
 ```bash
+# 1. Inspect chronological revision history, SSH signatures, Touch ID trailers & telemetry
+git log --show-signature --stat
+
+# 2. Check for large single-commit paste anomalies across all commits
+git log --format="%h %ai %s | %(trailers:key=Author-Presence,valueonly) | %(trailers:key=Drafting-Pasted-Chars,valueonly) | %(trailers:key=Drafting-Backspaces,valueonly)"
+
+# 3. Inspect line-by-line prose evolution of any chapter
+git log -p -- "7 Final Manuscript/Chapter 1 - The Tidal Regulator.md"
+```
+
+> [!TIP]
+> **Honest Scope Note for Publishers**
+> Like Google Docs Version History or Word Track Changes, no client-side tool can mathematically rule out an author reading a second monitor and manually retyping text. Instead, Zoadra Docuwriter maximizes **forensic plausibility** — combining weeks/months of GitHub-notarized push timestamps, Touch-ID-gated checkpoints, SSH cryptographic signatures, realistic backspace/revision ratios, `Pasted-Chars: 0` trailers, and messy stage-by-stage prose evolution (`1 Inspiration` → `7 Final Manuscript`) to stand alongside an author's contractual warranty.
+
+---
+
+## 📄 Standard Novel Submission Manuscript DOCX
+
+When a draft reaches `7 Final Manuscript`, click **📄 Publish Manuscript** to generate a submission-ready `.docx` formatted to standard novel submission guidelines (powered by a zero-dependency Python OOXML builder in [`python/docexport.py`](python/docexport.py)):
+
+<div align="center">
+<img src="docs/screenshots/04-manuscript-docx-publisher.png" alt="Standard Novel Manuscript DOCX Publisher modal showing live filename and running header preview" width="84%" />
+</div>
+
+| Specification | Automatic Formatting Applied |
+|---|---|
+| **Filename** | `Lastname_SHORT_TITLE_YYYY-MM-DD.docx` (saved to gitignored `Exports/` & downloaded) |
+| **Page Setup** | US Letter (`8.5" × 11"`), exact `1"` margins on all four sides |
+| **Typography & Spacing** | `12pt` **Times New Roman**, pure black (`#000000`), double-spaced (`480` twips), single space after sentence punctuation |
+| **Paragraphs** | Left-aligned (never full-justified), `0.5"` (`720` twips) first-line indents via OOXML paragraph formatting, zero extra blank lines between standard paragraphs, leading manual tabs stripped |
+| **Title Page** | Dedicated Section 1 with **no header and no page number**: top-left author contact details + optional literary agent info, top-right approximate word count (rounded to nearest thousand) + genre/category, centered ALL-CAPS title + `by` + pen name |
+| **Running Header** | Section 2 right-aligned `LASTNAME / SHORT TITLE / Page #` in ALL CAPS (`12pt` Times New Roman), dynamic Word `PAGE` field restarting at **Page 1** on Chapter 1 |
+| **Chapters, Scenes & Ending** | Fresh page per chapter (`ChapterHeading` dropped down from top margin), centered `#` or `* * *` scene breaks, italics preserved (no underlines), centered `The End` (or `END`) after the final line |
+
+Standard exports to `.docx`, `.pdf`, `.odt`, `.rtf`, `.md`, and `.txt` are also included.
+
+---
+
+## 🍎 macOS Setup & Quick Start
+
+### Prerequisites (macOS)
+
+Runs on **any Apple Silicon or Intel Mac with macOS Touch ID** (macOS 13+ recommended):
+
+| Requirement | Minimum | Check Command |
+|---|---|---|
+| **macOS + Touch ID** | macOS 13+ with enrolled Touch ID | `bioutil -r` |
+| **Xcode Command Line Tools** | Provides `swiftc` for [`native/touchid.swift`](native/touchid.swift) & `git` | `xcode-select --install` |
+| **Node.js & npm** | Node.js `20+` | `node -v` |
+| **Python 3** | Python `3.9+` (stdlib only, no `pip` installs needed) | `python3 --version` |
+| **Git** | Git `2.34+` (required for native `gpg.format = ssh` signing) | `git --version` |
+| **GitHub CLI (`gh`)** *(optional)* | Enables one-click private repo creation & Signing Key registration | `brew install gh && gh auth login` |
+
+### 1. Clone, Install, Build & Launch
+
+```bash
+# Clone the public tool repository
+git clone https://github.com/zoadrazorro/zoadra-docuwriter.git
+cd zoadra-docuwriter
+
+# Install dependencies and build the production React UI
 npm install
 npm run build
+
+# Start Zoadra Docuwriter (opens http://localhost:4848 automatically)
 npm start
 ```
 
-The server starts on `http://localhost:4848` by default.
+> Use `npm run serve` (`node server/index.js --no-open`) to start the server without automatically opening a browser tab.
 
-### Development
+### 2. First-Run Touch ID & Backup Fallback Setup
+
+On first launch at `http://localhost:4848`, the **First-Run Physical Author Presence** dialog opens automatically:
+
+1. Confirm **`✓ macOS Touch ID detected and ready on this Mac`**.
+2. Click **👆 Test Touch ID Now** to verify the native macOS biometric sheet.
+3. Keep **Require Touch ID fingerprint on every commit** enabled.
+4. Select your emergency fallback in case your Touch ID scanner ever fails:
+   - **macOS Lock Screen Password (Recommended)** — verified natively by Apple `LocalAuthentication` only when you explicitly trigger the scanner fallback; Docuwriter never sees or stores your Mac password.
+   - **Custom Docuwriter Backup Password** — stored locally outside all repositories as a salted `scrypt` hash in `~/.zoadra-docuwriter/config.json`.
+
+### 3. Enable SSH Commit Signing (GitHub `Verified` Badge)
+
+> [!CAUTION]
+> **Your private SSH key never enters any repository.** Never copy a private key into `zoadra-docuwriter`, a manuscript folder, or `.env`. Docuwriter enforces `.pub`-only paths in code (`validatePublicKeyPath`) and keeps private keys strictly inside `~/.ssh/` (`chmod 600`) or Apple's Secure Enclave ([Secretive](https://github.com/maxgoedjen/secretive)).
+
+1. Open **⚙ Local Settings** on the Manuscripts Lobby (or **Git → Setup** inside any manuscript).
+2. Choose an existing `~/.ssh/*.pub` key (or a Secretive Secure Enclave key), or click **＋ Generate Signing Key** to create a dedicated Ed25519 key in `~/.ssh/`.
+   - If your existing key uses a macOS Keychain passphrase (`ssh-add --apple-use-keychain ~/.ssh/id_ed25519`), Docuwriter automatically runs `ssh-add --apple-load-keychain` on macOS before signed commits so it stays unlocked across reboots.
+3. Register the **public** `.pub` key on GitHub as a **Signing Key** *(GitHub separates Authentication Keys from Signing Keys)*:
+   - Click **Copy .pub** → **GitHub → Settings → SSH and GPG keys → New SSH key → Key type: `Signing Key`** → paste; *or*
+   - Run `gh auth refresh -h github.com -s admin:ssh_signing_key` once, then click **Register .pub as GitHub Signing Key** in Docuwriter.
+
+### 4. Start Writing & Pushing to Private Manuscript Repos
+
+<div align="center">
+<img src="docs/screenshots/05-manuscripts-lobby.png" alt="Zoadra Docuwriter Manuscripts Lobby displaying manuscript cards with 7-stage progress bars and Git status badges" width="90%" />
+</div>
+
+1. Click **＋ New Manuscript** — Docuwriter creates `~/Documents/ZoadraDocuwriter/Manuscripts/<Title>`, initializes a standalone Git repo on `main`, generates a clean `.gitignore` (excluding `.snapshots/`, `.trash/`, and `Exports/`), and enables your default SSH signing + Touch ID settings.
+2. In the studio's **Git → Setup** tab, click **🔒 Create Private Repo & Push** (strictly enforces `gh repo create --private`, never public) or paste any private Git remote URL.
+3. In **Git → Changes**, enable **Timed auto-commit (`Every 5 min`)** and **Auto-push to private remote** to continuously notarize your Touch-ID-verified, SSH-signed drafting history on GitHub.
+
+### 5. Optional External Local Wiki Hook (Left Sidebar)
+
+If you maintain a separate local worldbuilding wiki (default `http://localhost:4747`), enable the **External Local Wiki Hook** in **⚙ Local Settings**:
+
+- Connects solely over local loopback HTTP (`server/wikiProxy.js`) — your wiki data is never bundled, imported, or committed into either `zoadra-docuwriter` or your manuscript repositories.
+- Organically matches plain prose mentions near your cursor and surfaces read-only reference cards in the left sidebar **without ever inserting `[[wiki links]]` or wiki markup into your `.md` files**.
+- Works 100% standalone when no wiki is running.
+
+---
+
+## 💻 Developer Guide & Architecture
+
+### Strict Three-Way Isolation Model
+
+```mermaid
+flowchart LR
+  subgraph Public["Public Repo: zoadra-docuwriter (MIT)"]
+    UI["React + TipTap + Tailwind UI"]
+    SRV["Express Server (:4848)"]
+    PY["Stdlib Python Exporter (Manuscript DOCX)"]
+    TID["native/touchid.swift (LocalAuthentication)"]
+  end
+
+  subgraph LocalCfg["Local Machine Only (~/.zoadra-docuwriter/)"]
+    CFG["config.json (paths, pen name, .pub path, scrypt hash)"]
+    AS["allowed_signers & compiled bin/touchid-auth"]
+    SSH["~/.ssh/ or Apple Secure Enclave (Private Key — NEVER leaves Mac)"]
+  end
+
+  subgraph Private["Private Per-Manuscript Git Repo (~/Documents/ZoadraDocuwriter/Manuscripts/<Title>)"]
+    MD["1 Inspiration/ ... 7 Final Manuscript/*.md (Pure Prose)"]
+    GIT[".git/ (Signed Commits + Touch ID & Telemetry Trailers)"]
+    IGN[".gitignore (.snapshots/, .trash/, Exports/)"]
+  end
+
+  subgraph External["Optional External Wiki (Local Loopback Only)"]
+    WIKI["http://localhost:4747 (Read-Only Mention Lookup)"]
+  end
+
+  UI --> SRV
+  SRV --> PY
+  SRV --> TID
+  SRV -. reads/writes .-> CFG
+  SRV -. verifies .-> AS
+  TID -. macOS Biometrics .-> SSH
+  SRV --> MD
+  SRV --> GIT
+  SRV -. optional loopback proxy .-> WIKI
+```
+
+### Repository Layout
+
+| Path | Purpose |
+|---|---|
+| [`native/touchid.swift`](native/touchid.swift) | Zero-dependency macOS `LocalAuthentication` Touch ID gate (`--check`, `--reason`, `--allow-passcode`) |
+| [`server/index.js`](server/index.js) | Express API server (`:4848`), static `dist/` hosting, and route wiring |
+| [`server/config.js`](server/config.js) | User-local `~/.zoadra-docuwriter/config.json` loader/writer (keeps personal settings out of git) |
+| [`server/writer.js`](server/writer.js) | Manuscript lifecycle, 7-stage folder tree, snapshots, Python exporter bridge, and `Lastname_TITLE_DATE.docx` naming |
+| [`server/markdownDoc.js`](server/markdownDoc.js) | Lossless TipTap HTML ↔ clean pure-prose Markdown + YAML frontmatter serializer (strips any wiki markup) |
+| [`server/git.js`](server/git.js) | Per-manuscript Git engine (`execFile`), line-by-line diffs, SSH signing, Secretive detection, `--private` GitHub creation, and telemetry trailers |
+| [`server/touchid.js`](server/touchid.js) | On-demand `swiftc` compiler, macOS Touch ID verifier, and salted `scrypt` backup password validator |
+| [`server/wikiProxy.js`](server/wikiProxy.js) | Optional local loopback HTTP proxy for an external reference wiki with graceful offline fallback |
+| [`python/docexport.py`](python/docexport.py) | Stdlib Python exporter supporting `manuscript-docx`, `docx`, `pdf`, `odt`, `rtf`, `md`, and `txt` |
+| [`src/components/`](src/components/) | React + TipTap studio (`WriteSplash`, `WriteStudio`, `DocEditor`, `GitPanel`, `ProjectBrowser`, `Inspector`, `WikiColumn`) |
+
+### Local Development Workflow
+
+Run backend and Vite HMR side by side (ports `:4848` and `:5175` avoid colliding with external wikis on `:4747`/`:5173`):
 
 ```bash
-# Terminal 1: backend on :4848
+# Terminal 1: Express backend on http://127.0.0.1:4848
 npm run serve
 
-# Terminal 2: Vite dev server on :5175 (proxies /api -> :4848)
+# Terminal 2: Vite dev server on http://127.0.0.1:5175 (proxies /api -> :4848)
 npm run dev
 ```
 
-### CLI & Environment Options
+Build production assets before starting with `npm start`:
 
-| Flag | Env Variable | Default | Description |
+```bash
+npm run build
+```
+
+### CLI Flags & Environment Variables
+
+| CLI Flag | Env Variable | Default | Description |
 |---|---|---|---|
-| `--port <n>` | `PORT` | `4848` | Server port |
-| `--lan` / `--host <ip>` | `HOST` | `127.0.0.1` | Bind address (`--lan` binds `0.0.0.0`) |
-| `--manuscripts <dir>` | `ZOADRA_MANUSCRIPTS_DIR` | `~/Documents/ZoadraDocuwriter/Manuscripts` | Root folder containing individual manuscript Git repos |
-| `--wiki <url>` | `ZOADRA_WIKI_URL` | `http://localhost:4747` | External local wiki base URL (read-only proxy + optional publish) |
-| `--no-open` | — | `false` | Do not auto-open the browser on start |
+| `--port <n>` | `PORT` | `4848` | Local HTTP port |
+| `--host <ip>` / `--lan` | `HOST` | `127.0.0.1` | Bind address (`--lan` binds `0.0.0.0`) |
+| `--manuscripts <dir>` | `ZOADRA_MANUSCRIPTS_DIR` | `~/Documents/ZoadraDocuwriter/Manuscripts` | Root directory containing per-manuscript private Git repos |
+| `--wiki <url>` | `ZOADRA_WIKI_URL` | `http://localhost:4747` | Optional external local wiki URL |
+| `--python <bin>` | `ZOADRA_PYTHON` | `python3` | Python 3 binary used for DOCX/PDF/ODT/RTF export |
+| `--no-open` | — | `false` | Start server without auto-opening browser |
 
-All personal settings (manuscripts root, external wiki URL, default Git author identity) are stored locally in `~/.zoadra-docuwriter/config.json` outside the repository.
+<details>
+<summary><strong>REST API Reference (click to expand)</strong></summary>
 
-## Physical Author Presence (macOS Touch ID Commit Verification)
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/api/config` | `GET`, `PUT` | Read/update local `~/.zoadra-docuwriter/config.json` (never exposes password hash) |
+| `/api/presence/status` | `GET` | Check macOS Touch ID hardware availability & fallback config |
+| `/api/presence/test` | `POST` | Trigger a live Touch ID (or fallback) verification test |
+| `/api/write/projects` | `GET`, `POST` | List manuscripts (with Git status) or create manuscript + auto-`git init` |
+| `/api/write/project` | `PUT` | Update manuscript metadata, submission info, auto-commit, auto-push, Touch ID toggle |
+| `/api/write/tree` | `GET` | Fetch 7-stage folder tree & word counts |
+| `/api/write/doc` | `GET`, `POST`, `PUT` | Read, create, or save pure-prose `.md` scene documents |
+| `/api/write/folder`, `/move`, `/item` | `POST`, `DELETE` | Create subfolders, move/rename scenes, or trash to `.trash/` |
+| `/api/write/snapshots`, `/snapshot` | `GET` | List and inspect gitignored `.snapshots/` point-in-time backups |
+| `/api/write/export`, `/compile` | `POST` | Export single scene or compile folder to `manuscript-docx`, `docx`, `pdf`, `odt`, `rtf`, `md`, `txt` |
+| `/api/git/status`, `/init`, `/identity` | `GET`, `POST` | Repo branch, working tree, signing status, GitHub CLI readiness, and local Git identity |
+| `/api/git/diff`, `/stage`, `/unstage` | `GET`, `POST` | Line-by-line unified diffs (including untracked `.md`) and file staging |
+| `/api/git/commit`, `/log` | `POST`, `GET` | Touch-ID-gated, SSH-signed commit with telemetry trailers + audit log & commit patches |
+| `/api/git/remote`, `/push`, `/github-private` | `POST` | Link private remote, push history, or create a strictly `--private` GitHub repository |
+| `/api/git/ssh-keys`, `/ssh-keygen`, `/ssh-register-github`, `/signing` | `GET`, `POST` | List `.pub` keys (`~/.ssh/` + Secretive), generate Ed25519 key, register GitHub Signing Key, configure repo signing |
+| `/api/wiki/*` | `GET`, `POST` | Optional loopback proxy to an external local wiki (`/status`, `/pages`, `/page`, `/media-list`, `/media/*`, `/publish`) |
 
-To reinforce that every manuscript commit is created while the author is **physically present at their Mac**, Zoadra Docuwriter includes a native, zero-dependency macOS Touch ID gate ([`native/touchid.swift`](native/touchid.swift)) using Apple's `LocalAuthentication` framework:
+</details>
 
-- **Biometric-only on normal commits:** Uses `.deviceOwnerAuthenticationWithBiometrics` with `localizedFallbackTitle = ""` (no password button on normal prompts) and `touchIDAuthenticationAllowableReuseDuration = 0` so macOS demands a **fresh physical fingerprint touch on every single commit**—never reusing an earlier unlock.
-- **Explicit, truthful commit trailers:** Each verified commit appends `Author-Presence: macOS-Touch-ID (biometric-only)` alongside optional drafting telemetry (`Drafting-Active-Minutes`, `Drafting-Keystrokes`, `Drafting-Backspaces`, `Drafting-Pasted-Chars`, `Drafting-Word-Delta`) and an SSH cryptographic signature (`Verified` on GitHub).
-- **Emergency scanner fallback:** Configured on first run in case the fingerprint sensor is ever unavailable or broken. Defaults to your **macOS lock screen password** (verified natively via Apple `LocalAuthentication`; Docuwriter never sees or stores your Mac password) or an optional local salted-`scrypt` backup password, and transparently stamps fallback commits with `Author-Presence: macOS-Passcode (Touch-ID hardware fallback)` so the audit ledger stays completely honest.
-- **Hardware-enforced silicon option:** For cryptographic signatures bound directly inside Apple's Secure Enclave hardware (or a FIDO2 hardware key), Docuwriter automatically detects public keys managed by [Secretive](https://github.com/maxgoedjen/secretive) alongside `~/.ssh/*.pub` and routes `SSH_AUTH_SOCK` automatically.
+---
 
-## Privacy & Separation of Concerns
+## 🔒 Security & Privacy Guarantees
 
-- **This repository (public):** Contains only the writing application source code.
-- **Your manuscripts (private):** Live in separate per-manuscript Git repositories under your local manuscripts folder; exports, snapshots, and trash are `.gitignore`d so commit histories contain clean Markdown prose only.
-- **Your worldbuilding wiki (external & private):** Runs separately on your own machine and is accessed solely via local loopback HTTP when enabled.
+- **Zero private secrets in repositories:** SSH private keys stay strictly in `~/.ssh/` (`0600`) or Apple Secure Enclave; backup password hashes (salted `scrypt`) and local file paths live solely in `~/.zoadra-docuwriter/config.json`.
+- **Private-by-construction manuscript remotes:** `createPrivateGithubRepo` in [`server/git.js`](server/git.js) hard-codes `--private` and never creates public manuscript repositories.
+- **No telemetry sent over the network:** Drafting telemetry (`Keystrokes`, `Backspaces`, `Pasted-Chars`, `Active-Minutes`) is strictly numeric, never logs typed characters, and stays strictly inside your own private manuscript Git commits.
+- **Zero wiki leakage:** Auditable `.md` storage strips all wiki link syntax and external wiki media URLs automatically.
+
+---
+
+## 📜 License
+
+MIT © 2026 **Zoadra J. Zorro** — see [`LICENSE`](LICENSE).

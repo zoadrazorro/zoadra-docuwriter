@@ -364,10 +364,13 @@ export default function WriteSplash() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {projects.map((p) => {
-            const stages = p.stages || [
-              '1 Inspiration', '2 Research & Notes', '3 Outline', '4 First Draft',
-              '5 Revision', '6 Editing & Polish', '7 Final Manuscript',
-            ];
+            const stageNames = Array.isArray(p.stages)
+              ? p.stages
+              : [
+                '1 Inspiration', '2 Research & Notes', '3 Outline', '4 First Draft',
+                '5 Revision', '6 Editing & Polish', '7 Final Manuscript',
+              ];
+            const stageCounts = p.stages && !Array.isArray(p.stages) ? p.stages : {};
             const git = p.git || {};
             return (
               <Link key={p.name} to={`/m/${encodeURIComponent(p.name)}`} className="card flex flex-col justify-between gap-3">
@@ -383,8 +386,8 @@ export default function WriteSplash() {
                 <div className="space-y-2.5">
                   {/* 7-stage progress ticks */}
                   <div className="grid grid-cols-7 gap-1" title="Scenes across the 7 drafting stages">
-                    {stages.map((s) => {
-                      const count = p.stages?.[s] || 0;
+                    {stageNames.map((s) => {
+                      const count = stageCounts[s] || 0;
                       return (
                         <div key={s} title={`${s}: ${count} file(s)`} className="space-y-0.5 text-center">
                           <div className={`h-1.5 rounded-full ${count > 0 ? 'bg-gradient-to-r from-aura-500 to-aether-400' : 'bg-void-700'}`} />

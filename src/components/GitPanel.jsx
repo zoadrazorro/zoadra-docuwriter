@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useApp } from '../store.jsx';
 
@@ -14,8 +15,8 @@ function DiffViewer({ title, subtitle, diff, onClose }) {
     } catch { /* ignore */ }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-3 sm:p-6" onClick={onClose}>
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-3 backdrop-blur-sm sm:p-6" onClick={onClose}>
       <div className="panel hud flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden p-4" onClick={(e) => e.stopPropagation()}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-void-600 pb-2">
           <div className="min-w-0 flex-1">
@@ -55,7 +56,8 @@ function DiffViewer({ title, subtitle, diff, onClose }) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -126,8 +128,11 @@ export default function GitPanel({
   }, [status?.signing?.keyPath]);
 
   useEffect(() => {
-    if (tab === 'remote') loadSshKeys();
-  }, [tab, loadSshKeys]);
+    if (tab === 'remote') {
+      loadSshKeys();
+      if (!status?.gh) onRefresh?.(true);
+    }
+  }, [tab, loadSshKeys, status?.gh, onRefresh]);
 
   const loadLog = useCallback(async () => {
     if (!status?.isRepo) { setLog([]); return; }
@@ -939,8 +944,8 @@ export default function GitPanel({
         </div>
       )}
 
-      {fallbackModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-4" onClick={() => setFallbackModal(null)}>
+      {fallbackModal && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-4 backdrop-blur-sm" onClick={() => setFallbackModal(null)}>
           <div className="panel hud w-full max-w-md space-y-3 p-5" onClick={(e) => e.stopPropagation()}>
             <div className="hud-title">Emergency Scanner Fallback</div>
             {fallbackModal.error && (
@@ -994,7 +999,8 @@ export default function GitPanel({
               </form>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {diffModal && (

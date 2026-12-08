@@ -172,7 +172,7 @@ export default function WriteStudio() {
   const refreshGit = useCallback(async (includeGh = false) => {
     try {
       const st = await api.gitStatus(project, includeGh);
-      setGitStatus(st);
+      setGitStatus((prev) => ({ ...st, gh: st.gh ?? prev?.gh ?? null }));
       return st;
     } catch {
       return null;

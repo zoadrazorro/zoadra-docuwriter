@@ -21,9 +21,16 @@ export function slugifyRepoName(title) {
   return s || 'manuscript';
 }
 
+const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+function buildEnv(extraEnv = {}) {
+  const cur = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const p of EXTRA_PATHS) if (!cur.includes(p)) cur.push(p);
+  return { ...process.env, PATH: cur.join(path.delimiter), GIT_TERMINAL_PROMPT: '0', ...extraEnv };
+}
+
 function runCmd(bin, args, cwd, timeout = 30000, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { cwd, timeout, maxBuffer: 12 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv } }, (err, stdout, stderr) => {
+    execFile(bin, args, { cwd, timeout, maxBuffer: 12 * 1024 * 1024, env: buildEnv(extraEnv) }, (err, stdout, stderr) => {
       if (err) {
         const msg = (stderr || stdout || err.message || `${bin} failed`).trim();
         reject(Object.assign(new Error(msg), { code: err.code, stdout, stderr }));
