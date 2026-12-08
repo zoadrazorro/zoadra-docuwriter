@@ -696,8 +696,7 @@ export default function WriteStudio() {
               context={context}
               reader={reader}
               setReader={setReader}
-              onInsert={(title) => editorRef.current?.linkSelectionOrInsert(title)}
-              onLinkMention={(text, title) => editorRef.current?.linkMention(text, title)}
+              onInsertName={(title) => editorRef.current?.insertPlainText(title)}
             />
           </aside>
         )}

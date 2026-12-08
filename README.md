@@ -16,7 +16,7 @@ A local-first manuscript writing studio designed for **auditable, human-drafted 
 - **Rich Mode & Document Mode Editor:** Distraction-free TipTap drafting with scene breaks, page breaks, synopsis/status/target inspector, snapshots, and stdlib Python export/compile to Standard Manuscript `.docx`, `.docx`, `.odt`, `.pdf`, `.rtf`, `.md`, and `.txt`.
 - **Optional External Wiki Hook (Left Sidebar):**
   - Connects over local HTTP (default `http://localhost:4747`, stored only in user-local `~/.zoadra-docuwriter/config.json`) to an externally running local wiki without ever bundling or exposing wiki content in this repository.
-  - Live **Supporting** panel surfaces matching reference articles as you type, plus an inline **Wiki Browser** and `[[wiki link]]` insertion. Works completely standalone when no wiki is connected.
+  - Live **Supporting** panel organically surfaces matching reference articles as you type plain prose, plus an inline **Wiki Browser** and non-destructive phrase lookup — **without ever writing `[[wiki links]]` or wiki markup into your auditable manuscript `.md` files**. Works completely standalone when no wiki is connected.
 
 ## Quick Start
 

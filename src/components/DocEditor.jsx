@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -17,9 +17,8 @@ import FontFamily from '@tiptap/extension-font-family';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import Color from '@tiptap/extension-color';
-import { WikiLink, PageBreak, FontSize } from './extensions.js';
+import { PageBreak, FontSize } from './extensions.js';
 import { useApp } from '../store.jsx';
-import { api } from '../api.js';
 
 const FONTS = [
   ['', 'Default'], ['"Times New Roman", Times, serif', 'Times New Roman'], ['Cormorant Garamond, Georgia, serif', 'Cormorant'],
@@ -43,7 +42,7 @@ function Btn({ on, active, title, children, disabled }) {
 }
 const Sep = () => <span className="mx-1 h-5 w-px bg-void-500" />;
 
-function Toolbar({ editor, mode, wikiConnected, onWikiPick, onImage }) {
+function Toolbar({ editor, mode, wikiConnected, onWikiLookup }) {
   const [, force] = useState(0);
   useEffect(() => {
     if (!editor) return undefined;
@@ -104,53 +103,20 @@ function Toolbar({ editor, mode, wikiConnected, onWikiPick, onImage }) {
           <Btn title="Delete table" on={() => c().deleteTable().run()}>✕▦</Btn>
         </>
       )}
-      {wikiConnected && <Btn title="Insert image from connected wiki media" on={onImage}>🖼</Btn>}
-      <Sep />
-      <Btn title="Link selection to external wiki page (or type [[ )" active={editor.isActive('wikiLink')} on={onWikiPick}>[[ ]]</Btn>
-      {editor.isActive('wikiLink') && <Btn title="Remove wiki link" on={() => c().unsetWikiLink().run()}>⊘</Btn>}
+      {wikiConnected && (
+        <>
+          <Sep />
+          <Btn title="Look up selected phrase in the external wiki sidebar (adds no markup to your manuscript)" on={onWikiLookup}>🔍 Wiki</Btn>
+        </>
+      )}
     </div>
   );
 }
 
 const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, onChange, onWikiOpen, onContext, onStats }, ref) {
-  const { wikiPages, wikiStatus, resolveWiki } = useApp();
-  const [pop, setPop] = useState(null);
-  const popRef = useRef(null);
-  popRef.current = pop;
-  const [mediaPick, setMediaPick] = useState(null);
+  const { wikiStatus, resolveWiki } = useApp();
   const cb = useRef({});
   cb.current = { onChange, onWikiOpen, onContext, onStats };
-
-  const matches = useMemo(() => {
-    if (!pop || !wikiPages.length) return [];
-    const s = pop.query.trim().toLowerCase();
-    const list = wikiPages.filter((p) => !s || p.title.toLowerCase().includes(s) || (p.aliases || []).some((a) => a.toLowerCase().includes(s)));
-    list.sort((a, b) => (a.title.toLowerCase().startsWith(s) ? 0 : 1) - (b.title.toLowerCase().startsWith(s) ? 0 : 1) || a.title.localeCompare(b.title));
-    return list.slice(0, 8).map((p) => ({ title: p.title, p }));
-  }, [pop, wikiPages]);
-  const matchesRef = useRef(matches);
-  matchesRef.current = matches;
-
-  const choose = (ed, m) => {
-    const p = popRef.current;
-    if (!p || !m) return;
-    let to = p.to;
-    if (ed.state.doc.textBetween(to, Math.min(to + 2, ed.state.doc.content.size), '') === ']]') to += 2;
-    ed.chain().focus().deleteRange({ from: p.from, to }).insertWikiLink(m.title).run();
-    setPop(null);
-  };
-
-  const checkPopup = (ed) => {
-    if (!wikiPages.length) { setPop(null); return; }
-    const { state, view } = ed;
-    const { $from, empty } = state.selection;
-    if (!empty) { setPop(null); return; }
-    const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 80), $from.parentOffset, '\n', '￼');
-    const m = /\[\[([^\][\n|]*)$/.exec(before);
-    if (!m) { if (popRef.current) setPop(null); return; }
-    const coords = view.coordsAtPos($from.pos);
-    setPop((old) => ({ query: m[1], from: $from.pos - m[0].length, to: $from.pos, x: coords.left, y: coords.bottom, sel: old && old.query === m[1] ? old.sel : 0 }));
-  };
 
   const ctxTimer = useRef(null);
   const emitContext = (ed) => {
@@ -158,15 +124,11 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
     ctxTimer.current = setTimeout(() => {
       const { $from } = ed.state.selection;
       let para = $from.parent.textContent;
-      const linked = new Set();
-      $from.parent.forEach((n) => n.marks.forEach((mk) => { if (mk.type.name === 'wikiLink' && mk.attrs.title) linked.add(mk.attrs.title); }));
       try {
         const idx = $from.index(0);
         if (idx > 0) para = `${ed.state.doc.child(idx - 1).textContent}\n${para}`;
       } catch { /* top level */ }
-      const allLinks = new Set();
-      ed.state.doc.descendants((n) => { n.marks?.forEach((mk) => { if (mk.type.name === 'wikiLink' && mk.attrs.title) allLinks.add(mk.attrs.title); }); });
-      cb.current.onContext?.({ paragraph: para, links: [...linked], allLinks: [...allLinks], text: ed.state.doc.textContent });
+      cb.current.onContext?.({ paragraph: para, text: ed.state.doc.textContent });
     }, 450);
   };
 
@@ -175,89 +137,47 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
       StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
       Underline, Highlight, Typography, TextStyle, FontFamily, FontSize, Color, Subscript, Superscript,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Placeholder.configure({ placeholder: 'Begin drafting. Type [[ to reference your local wiki…' }),
+      Placeholder.configure({ placeholder: 'Begin drafting pure prose. Matching entries from your local wiki appear automatically in the left sidebar…' }),
       CharacterCount,
       Table.configure({ resizable: false }), TableRow, TableHeader, TableCell,
       Image.configure({ inline: false }),
-      WikiLink, PageBreak,
+      PageBreak,
     ],
     content: html || '',
     editorProps: {
       attributes: { class: 'write-surface', spellcheck: 'true' },
-      handleKeyDown: (_view, event) => {
-        const p = popRef.current;
-        if (!p) return false;
-        const list = matchesRef.current;
-        if (event.key === 'ArrowDown') { setPop({ ...p, sel: Math.min(p.sel + 1, list.length - 1) }); return true; }
-        if (event.key === 'ArrowUp') { setPop({ ...p, sel: Math.max(p.sel - 1, 0) }); return true; }
-        if ((event.key === 'Enter' || event.key === 'Tab') && list[p.sel]) { choose(editorRef.current, list[p.sel]); return true; }
-        if (event.key === 'Escape') { setPop(null); return true; }
-        return false;
-      },
-      handleClick: (_view, _pos, event) => {
-        const a = event.target.closest?.('a[data-wiki-title]');
-        if (a) { cb.current.onWikiOpen?.(a.getAttribute('data-wiki-title')); return true; }
-        return false;
-      },
     },
     onUpdate: ({ editor: ed }) => {
       cb.current.onChange?.(ed.getHTML());
-      checkPopup(ed);
       emitContext(ed);
       cb.current.onStats?.({ words: ed.storage.characterCount.words(), chars: ed.storage.characterCount.characters() });
     },
-    onSelectionUpdate: ({ editor: ed }) => { checkPopup(ed); emitContext(ed); },
+    onSelectionUpdate: ({ editor: ed }) => { emitContext(ed); },
     onCreate: ({ editor: ed }) => {
       emitContext(ed);
       cb.current.onStats?.({ words: ed.storage.characterCount.words(), chars: ed.storage.characterCount.characters() });
     },
   }, [docKey]);
-  const editorRef = useRef(null);
-  editorRef.current = editor;
 
   useImperativeHandle(ref, () => ({
     editor,
-    insertLink: (title, label) => editor?.chain().focus().insertWikiLink(title, label).run(),
-    linkSelectionOrInsert: (title) => {
-      if (!editor) return;
-      if (editor.state.selection.empty) editor.chain().focus().insertWikiLink(title).run();
-      else editor.chain().focus().setWikiLink(title).run();
-    },
-    linkMention: (text, title) => {
-      if (!editor) return false;
-      const { $from } = editor.state.selection;
-      const start = $from.start();
-      const para = $from.parent;
-      const idx = para.textContent.toLowerCase().indexOf(text.toLowerCase());
-      if (idx < 0) return false;
-      let offset = 0;
-      let from = null;
-      para.forEach((n, pos) => {
-        if (from !== null || !n.isText) { offset += n.isText ? n.text.length : 1; return; }
-        if (idx >= offset && idx < offset + n.text.length) from = start + pos + (idx - offset);
-        offset += n.text.length;
-      });
-      if (from === null) return false;
-      editor.chain().focus().setTextSelection({ from, to: from + text.length }).setWikiLink(title).run();
-      return true;
+    insertPlainText: (text) => {
+      if (!editor || !text) return;
+      editor.chain().focus().insertContent(String(text)).run();
     },
     getHTML: () => editor?.getHTML() ?? '',
   }), [editor]);
 
-  const openMedia = async () => {
-    try { setMediaPick(await api.wikiMediaList()); } catch { setMediaPick([]); }
-  };
-
-  const pickWiki = () => {
+  const lookupWiki = () => {
     if (!editor) return;
-    const sel = editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, ' ');
-    const hit = sel && resolveWiki(sel);
-    if (hit) { editor.chain().focus().setWikiLink(hit.title).run(); return; }
-    if (!editor.state.selection.empty) {
-      cb.current.onWikiOpen?.(null, { search: sel });
+    const sel = editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, ' ').trim();
+    if (!sel) {
+      cb.current.onWikiOpen?.(null, { search: '' });
       return;
     }
-    editor.chain().focus().insertContent('[[').run();
+    const hit = resolveWiki(sel);
+    if (hit) cb.current.onWikiOpen?.(hit.title);
+    else cb.current.onWikiOpen?.(null, { search: sel });
   };
 
   const st = settings || {};
@@ -272,47 +192,13 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="sticky top-0 z-10 px-2 pb-1.5 pt-1 sm:px-3">
-        <Toolbar editor={editor} mode={mode} wikiConnected={wikiStatus.connected} onWikiPick={pickWiki} onImage={openMedia} />
+        <Toolbar editor={editor} mode={mode} wikiConnected={wikiStatus.connected} onWikiLookup={lookupWiki} />
       </div>
       <div className={`min-h-0 flex-1 overflow-y-auto ${mode === 'document' ? 'write-doc' : 'write-rich'}`} style={docStyle}>
         <div className={mode === 'document' ? 'doc-page' : 'rich-lane'}>
           <EditorContent editor={editor} />
         </div>
       </div>
-
-      {pop && matches.length > 0 && (
-        <div className="fixed z-50 w-72 overflow-hidden rounded-md border border-aura-500/50 bg-void-850 shadow-aura" style={{ left: Math.min(pop.x, window.innerWidth - 300), top: pop.y + 6 }}>
-          <div className="border-b border-void-600 px-3 py-1 font-mono text-[10px] uppercase tracking-widest text-aether-400">Link to external wiki</div>
-          {matches.map((m, i) => (
-            <button key={m.title} type="button" onMouseDown={(e) => { e.preventDefault(); choose(editor, m); }}
-              className={`flex w-full items-baseline justify-between gap-2 px-3 py-1.5 text-left text-sm ${i === pop.sel ? 'bg-aura-700/60 text-white' : 'text-parchment-200 hover:bg-void-700'}`}>
-              <span className="truncate">{m.title}</span>
-              <span className="shrink-0 font-mono text-[10px] text-brass-400">{m.p?.category}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {mediaPick && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/80 p-6" onClick={() => setMediaPick(null)}>
-          <div className="panel hud flex max-h-[80vh] w-full max-w-2xl flex-col p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 flex items-center justify-between">
-              <div className="hud-title flex-1">Insert image from external wiki</div>
-              <button className="btn btn-sm" onClick={() => setMediaPick(null)}>Close</button>
-            </div>
-            <div className="grid min-h-0 flex-1 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-4">
-              {mediaPick.map((m) => (
-                <button key={m.path} className="rounded border border-void-600 bg-void-950 p-1.5 text-left hover:border-aether-400"
-                  onClick={() => { editor?.chain().focus().setImage({ src: m.url, alt: m.path }).run(); setMediaPick(null); }}>
-                  <img src={m.url} alt="" className="h-20 w-full object-contain" />
-                  <div className="mt-1 truncate font-mono text-[10px] text-parchment-300">{m.path.split('/').pop()}</div>
-                </button>
-              ))}
-              {mediaPick.length === 0 && <div className="col-span-full py-8 text-center text-sm text-parchment-400">No media files found on external wiki.</div>}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 });

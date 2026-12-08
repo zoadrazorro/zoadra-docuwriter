@@ -1,45 +1,6 @@
-// Custom TipTap extensions: external wiki links, page breaks, and font sizes.
-import { Mark, Node, Extension, InputRule, mergeAttributes } from '@tiptap/core';
-
-export const WikiLink = Mark.create({
-  name: 'wikiLink',
-  inclusive: false,
-  excludes: '',
-  addAttributes() {
-    return {
-      title: {
-        default: null,
-        parseHTML: (el) => el.getAttribute('data-wiki-title'),
-        renderHTML: (a) => ({ 'data-wiki-title': a.title }),
-      },
-    };
-  },
-  parseHTML() { return [{ tag: 'a[data-wiki-title]' }]; },
-  renderHTML({ HTMLAttributes }) { return ['a', mergeAttributes({ class: 'wl' }, HTMLAttributes), 0]; },
-  addCommands() {
-    return {
-      setWikiLink: (title) => ({ commands }) => commands.setMark(this.name, { title }),
-      unsetWikiLink: () => ({ commands }) => commands.unsetMark(this.name, { extendEmptyMarkRange: true }),
-      insertWikiLink: (title, label) => ({ chain }) => chain()
-        .insertContent({ type: 'text', text: label || title, marks: [{ type: this.name, attrs: { title } }] })
-        .unsetMark(this.name).run(),
-    };
-  },
-  addInputRules() {
-    return [
-      new InputRule({
-        find: /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]$/,
-        handler: ({ state, range, match }) => {
-          const title = match[1].trim();
-          const label = (match[2] || match[1]).trim();
-          const mark = state.schema.marks.wikiLink.create({ title });
-          state.tr.replaceWith(range.from, range.to, state.schema.text(label, [mark]));
-          state.tr.removeStoredMark(state.schema.marks.wikiLink);
-        },
-      }),
-    ];
-  },
-});
+// Custom TipTap extensions: manuscript page breaks and font sizes.
+// Zero wiki-specific markup is stored in manuscript documents.
+import { Node, Extension, mergeAttributes } from '@tiptap/core';
 
 export const PageBreak = Node.create({
   name: 'pageBreak',

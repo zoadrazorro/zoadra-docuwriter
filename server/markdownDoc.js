@@ -30,9 +30,16 @@ export function htmlToText(html) {
 }
 
 export const countWords = (htmlOrMd) => {
-  const plain = htmlToText(htmlOrMd).replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, l) => l || t);
+  const plain = htmlToText(htmlOrMd);
   return (plain.match(/[\p{L}\p{N}'’-]+/gu) || []).length;
 };
+
+// Strip any legacy [[Target]] or [[Target|Label]] wiki bracket syntax down to pure prose text.
+export function stripWikiFormatting(text) {
+  return String(text || '')
+    .replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_m, target, label) => (label || target).trim())
+    .replace(/!\[([^\]]*)\]\(\/api\/wiki\/media\/[^)]+\)/g, '');
+}
 
 // ---------- HTML -> clean auditable Markdown ----------
 // Lightweight recursive DOM-free parser tailored to TipTap HTML output.
@@ -118,10 +125,9 @@ function renderInline(nodes) {
         out += inner ? `\`${inner.replace(/`/g, '\\`')}\`` : '';
         break;
       case 'a': {
-        const wiki = n.attrs['data-wiki-title'];
-        if (wiki) {
-          const label = inner.trim();
-          out += !label || label.toLowerCase() === wiki.trim().toLowerCase() ? `[[${wiki.trim()}]]` : `[[${wiki.trim()}|${label}]]`;
+        if (n.attrs['data-wiki-title']) {
+          // Never write wiki link syntax into auditable manuscript Markdown; preserve pure prose text only.
+          out += inner || n.attrs['data-wiki-title'].trim();
         } else if (n.attrs.href) {
           out += `[${inner || n.attrs.href}](${n.attrs.href})`;
         } else {
@@ -132,7 +138,8 @@ function renderInline(nodes) {
       case 'img': {
         const alt = n.attrs.alt || '';
         const src = n.attrs.src || '';
-        if (src) out += `![${alt}](${src})`;
+        // Never embed local external-wiki proxy image URLs into auditable manuscript files.
+        if (src && !src.startsWith('/api/wiki/media/')) out += `![${alt}](${src})`;
         break;
       }
       default:
@@ -269,7 +276,7 @@ function renderBlocks(nodes) {
       case 'img': {
         const src = n.attrs.src || '';
         const alt = n.attrs.alt || '';
-        if (src) blocks.push(`![${alt}](${src})`);
+        if (src && !src.startsWith('/api/wiki/media/')) blocks.push(`![${alt}](${src})`);
         break;
       }
       default: {
@@ -283,7 +290,7 @@ function renderBlocks(nodes) {
 
 export function htmlToMarkdown(html) {
   const tree = parseHtmlTree(html);
-  const md = renderBlocks(tree.children).trim();
+  const md = stripWikiFormatting(renderBlocks(tree.children)).trim();
   return md ? `${md}\n` : '';
 }
 
@@ -291,15 +298,9 @@ export function htmlToMarkdown(html) {
 const markedInstance = new Marked({ gfm: true, breaks: false });
 
 export function markdownToHtml(md) {
-  const src = String(md || '').replace(/\r\n/g, '\n');
+  const src = stripWikiFormatting(String(md || '').replace(/\r\n/g, '\n'));
   if (!src.trim()) return '';
-  const pre = src
-    .replace(/^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$/gm, '<div data-page-break="true" class="page-break"></div>')
-    .replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_m, target, label) => {
-      const t = target.trim();
-      const l = (label || target).trim();
-      return `<a class="wl" data-wiki-title="${escAttr(t)}">${escAttr(l)}</a>`;
-    });
+  const pre = src.replace(/^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$/gm, '<div data-page-break="true" class="page-break"></div>');
   return String(markedInstance.parse(pre)).trim();
 }
 
@@ -340,7 +341,7 @@ export function parseMarkdownDoc(raw, fallbackTitle = 'Untitled') {
 
 export function serializeMarkdownDoc(doc) {
   const md = doc.markdown !== undefined && doc.html === undefined
-    ? String(doc.markdown)
+    ? stripWikiFormatting(String(doc.markdown))
     : htmlToMarkdown(doc.html || '');
   const words = countWords(doc.html !== undefined ? doc.html : markdownToHtml(md));
   const fm = {};

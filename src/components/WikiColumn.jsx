@@ -39,7 +39,7 @@ export function useMentionMatcher() {
   }, [wikiPages]);
 }
 
-function ContextCard({ p, as, linked, onOpen, onLink, fresh }) {
+function ContextCard({ p, onOpen, fresh }) {
   const img = p.image && /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(p.image) ? wikiMediaUrl(p.image) : null;
   return (
     <div className={`rounded-md border bg-void-900/90 p-2.5 transition ${fresh ? 'animate-[fadeIn_.4s_ease-out] border-aura-400/60 shadow-aura' : 'border-void-500'}`}>
@@ -53,8 +53,6 @@ function ContextCard({ p, as, linked, onOpen, onLink, fresh }) {
       {p.summary && <p className="mt-1 line-clamp-3 font-serif text-[15px] leading-snug text-parchment-300">{plainLinks(p.summary)}</p>}
       <div className="mt-1.5 flex gap-1">
         <button className="btn btn-sm" onClick={() => onOpen(p.title)}>Read</button>
-        {!linked && onLink && <button className="btn btn-sm" title={`Link “${as}” in this paragraph`} onClick={() => onLink(as, p.title)}>[[ Link “{as}”</button>}
-        {linked && <span className="self-center font-mono text-[10px] text-verdigris-300">linked ✓</span>}
       </div>
     </div>
   );
@@ -82,7 +80,7 @@ function MiniInfobox({ page }) {
   );
 }
 
-export default function WikiColumn({ context, reader, setReader, onInsert, onLinkMention }) {
+export default function WikiColumn({ context, reader, setReader, onInsertName }) {
   const { config, saveConfig, wikiStatus, wikiPages, refreshWiki, resolveWiki, notify } = useApp();
   const match = useMentionMatcher();
   const [tab, setTab] = useState('context');
@@ -107,31 +105,13 @@ export default function WikiColumn({ context, reader, setReader, onInsert, onLin
 
   const here = useMemo(() => {
     if (!context || !wikiPages.length) return [];
-    const m = match(context.paragraph);
-    for (const t of context.links || []) {
-      const p = resolveWiki(t);
-      if (p && !m.some((x) => x.p.id === p.id)) m.push({ p, count: 1, as: t, linked: true });
-    }
-    return m.map((x) => ({
-      ...x,
-      linked: x.linked || (context.links || []).some((t) => t.toLowerCase() === x.p.title.toLowerCase()),
-    })).slice(0, 8);
-  }, [context, match, wikiPages, resolveWiki]);
+    return match(context.paragraph).slice(0, 8);
+  }, [context, match, wikiPages]);
 
   const whole = useMemo(() => {
-    if (!context || !wikiPages.length) return { list: [], missing: [] };
-    const m = match(context.text);
-    const linked = new Set((context.allLinks || []).map((t) => t.toLowerCase()));
-    for (const t of context.allLinks || []) {
-      const p = resolveWiki(t);
-      if (p && !m.some((x) => x.p.id === p.id)) m.push({ p, count: 0 });
-    }
-    const missing = (context.allLinks || []).filter((t) => !resolveWiki(t));
-    return {
-      list: m.map((x) => ({ ...x, linked: linked.has(x.p.title.toLowerCase()) })).sort((a, b) => b.count - a.count),
-      missing,
-    };
-  }, [context, match, wikiPages, resolveWiki]);
+    if (!context || !wikiPages.length) return [];
+    return match(context.text).sort((a, b) => b.count - a.count);
+  }, [context, match, wikiPages]);
 
   useEffect(() => {
     const t = setTimeout(() => setSeen((s) => new Set([...s, ...here.map((h) => h.p.id)])), 1500);
@@ -233,34 +213,26 @@ export default function WikiColumn({ context, reader, setReader, onInsert, onLin
               <section>
                 <div className="hud-title mb-2">Near your cursor</div>
                 {here.length === 0 ? (
-                  <p className="text-xs text-parchment-400/75">As you write, pages from your external wiki that you name or link appear here automatically.</p>
+                  <p className="text-xs text-parchment-400/75">As you write plain prose, matching entries from your external wiki surface here automatically — no wiki syntax needed in your manuscript.</p>
                 ) : (
                   <div className="space-y-2">
-                    {here.map((h) => <ContextCard key={h.p.id} {...h} fresh={!seen.has(h.p.id)} onOpen={open} onLink={onLinkMention} />)}
+                    {here.map((h) => <ContextCard key={h.p.id} p={h.p} fresh={!seen.has(h.p.id)} onOpen={open} />)}
                   </div>
                 )}
               </section>
-              {whole.list?.length > 0 && (
+              {whole.length > 0 && (
                 <section>
-                  <div className="hud-title mb-2">In this scene</div>
+                  <div className="hud-title mb-2">Mentioned in this scene</div>
                   <ul className="space-y-0.5">
-                    {whole.list.map(({ p, count, linked }) => (
+                    {whole.map(({ p, count }) => (
                       <li key={p.id} className="flex items-baseline justify-between gap-2 text-sm">
                         <button onClick={() => open(p.title)} className="truncate text-left text-parchment-200 hover:text-aether-200">
                           <span className="mr-1 text-brass-400">{catIcon(p.category)}</span>{p.title}
                         </button>
-                        <span className="shrink-0 font-mono text-[10px] text-parchment-400">{linked ? '⛓ ' : ''}{count || ''}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-parchment-400">{count || ''}</span>
                       </li>
                     ))}
                   </ul>
-                </section>
-              )}
-              {whole.missing?.length > 0 && (
-                <section>
-                  <div className="hud-title mb-2">Linked (not in wiki)</div>
-                  <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-ember-300">
-                    {whole.missing.map((t) => <span key={t}>{t}</span>)}
-                  </div>
                 </section>
               )}
             </div>
@@ -270,7 +242,9 @@ export default function WikiColumn({ context, reader, setReader, onInsert, onLin
                 <div className="min-h-0 flex-1 overflow-y-auto p-3">
                   <div className="mb-2 flex flex-wrap gap-1">
                     <button className="btn btn-sm" onClick={() => setPage(null)}>← Back</button>
-                    {!page.missing && !page.offline && <button className="btn-primary btn-sm" onClick={() => onInsert(page.title)}>[[ Link</button>}
+                    {!page.missing && !page.offline && onInsertName && (
+                      <button className="btn-primary btn-sm" title="Insert plain name into prose (no wiki link syntax)" onClick={() => onInsertName(page.title)}>+ Insert Name</button>
+                    )}
                     {!page.missing && !page.offline && <a className="btn btn-sm" href={externalPageHref(page)} target="_blank" rel="noreferrer">Open ↗</a>}
                   </div>
                   {page.missing ? (
