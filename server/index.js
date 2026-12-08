@@ -24,6 +24,10 @@ import {
   pushRepo,
   createPrivateGithubRepo,
   setLocalIdentity,
+  listLocalSshPublicKeys,
+  generateSshSigningKey,
+  registerGithubSigningKey,
+  setRepoSigning,
 } from './git.js';
 
 let cfg = loadConfig();
@@ -46,17 +50,21 @@ const wrap = (fn) => async (req, res) => {
 const q = (req, k) => String(req.query[k] ?? req.body?.[k] ?? '');
 
 // ---- local app config (stored outside public repo in ~/.zoadra-docuwriter/config.json) ----
-app.get('/api/config', wrap(() => ({
+const publicConfigView = () => ({
   manuscriptsDir: cfg.manuscriptsDir,
   wikiUrl: cfg.wikiUrl,
   wikiEnabled: cfg.wikiEnabled,
   defaultAuthor: cfg.defaultAuthor,
   gitAuthorName: cfg.gitAuthorName,
   gitAuthorEmail: cfg.gitAuthorEmail,
+  sshSigningEnabled: cfg.sshSigningEnabled,
+  sshSigningKey: cfg.sshSigningKey,
   userConfigPath: cfg.userConfigPath,
   port: cfg.port,
   python: cfg.python,
-})));
+});
+
+app.get('/api/config', wrap(() => publicConfigView()));
 
 app.put('/api/config', wrap((req) => {
   const b = req.body || {};
@@ -71,19 +79,14 @@ app.put('/api/config', wrap((req) => {
   if (b.defaultAuthor !== undefined) patch.defaultAuthor = String(b.defaultAuthor).trim();
   if (b.gitAuthorName !== undefined) patch.gitAuthorName = String(b.gitAuthorName).trim();
   if (b.gitAuthorEmail !== undefined) patch.gitAuthorEmail = String(b.gitAuthorEmail).trim();
+  if (b.sshSigningEnabled !== undefined) patch.sshSigningEnabled = Boolean(b.sshSigningEnabled);
+  if (b.sshSigningKey !== undefined) {
+    const raw = String(b.sshSigningKey).trim();
+    patch.sshSigningKey = raw ? path.resolve(expandHome(raw)) : '';
+  }
   writeUserConfig(patch);
   cfg = { ...cfg, ...patch };
-  return {
-    manuscriptsDir: cfg.manuscriptsDir,
-    wikiUrl: cfg.wikiUrl,
-    wikiEnabled: cfg.wikiEnabled,
-    defaultAuthor: cfg.defaultAuthor,
-    gitAuthorName: cfg.gitAuthorName,
-    gitAuthorEmail: cfg.gitAuthorEmail,
-    userConfigPath: cfg.userConfigPath,
-    port: cfg.port,
-    python: cfg.python,
-  };
+  return publicConfigView();
 }));
 
 // ---- open folder on macOS/Windows/Linux ----
@@ -158,6 +161,40 @@ app.post('/api/git/init', wrap((req) => {
     name: project,
     authorName: req.body?.authorName || cfg.gitAuthorName,
     authorEmail: req.body?.authorEmail || cfg.gitAuthorEmail,
+    sshSigningEnabled: req.body?.sshSigningEnabled ?? cfg.sshSigningEnabled,
+    sshSigningKey: req.body?.sshSigningKey || cfg.sshSigningKey,
+  });
+}));
+
+app.get('/api/git/ssh-keys', wrap(() => ({
+  keys: listLocalSshPublicKeys(),
+  defaultKey: cfg.sshSigningKey,
+  defaultEnabled: cfg.sshSigningEnabled,
+})));
+
+app.post('/api/git/ssh-keygen', wrap(async (req) => {
+  const res = await generateSshSigningKey({
+    email: req.body?.email || cfg.gitAuthorEmail,
+    keyName: req.body?.keyName || 'zoadra_docuwriter_ed25519',
+  });
+  if (req.body?.saveAsDefault !== false) {
+    writeUserConfig({ sshSigningKey: res.pubPath, sshSigningEnabled: true });
+    cfg = { ...cfg, sshSigningKey: res.pubPath, sshSigningEnabled: true };
+  }
+  return { ...res, keys: listLocalSshPublicKeys() };
+}));
+
+app.post('/api/git/ssh-register-github', wrap((req) => registerGithubSigningKey(
+  req.body?.pubPath || cfg.sshSigningKey,
+  req.body?.title || 'Zoadra Docuwriter (Signing)',
+)));
+
+app.post('/api/git/signing', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return setRepoSigning(dir, {
+    enabled: Boolean(req.body?.enabled),
+    keyPath: req.body?.keyPath || cfg.sshSigningKey,
+    email: req.body?.email || cfg.gitAuthorEmail,
   });
 }));
 
@@ -192,6 +229,7 @@ app.post('/api/git/commit', wrap((req) => {
     files: req.body?.files || [],
     authorName: req.body?.authorName || '',
     authorEmail: req.body?.authorEmail || '',
+    telemetry: req.body?.telemetry || null,
   });
 }));
 

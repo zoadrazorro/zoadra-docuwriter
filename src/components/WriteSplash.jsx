@@ -42,6 +42,9 @@ export default function WriteSplash() {
   const [cfgDefaultAuthor, setCfgDefaultAuthor] = useState('');
   const [cfgGitName, setCfgGitName] = useState('');
   const [cfgGitEmail, setCfgGitEmail] = useState('');
+  const [cfgSshEnabled, setCfgSshEnabled] = useState(false);
+  const [cfgSshKey, setCfgSshKey] = useState('');
+  const [sshKeys, setSshKeys] = useState([]);
 
   const load = useCallback(async () => {
     try {
@@ -62,8 +65,15 @@ export default function WriteSplash() {
     setCfgDefaultAuthor(config.defaultAuthor || '');
     setCfgGitName(config.gitAuthorName || '');
     setCfgGitEmail(config.gitAuthorEmail || '');
+    setCfgSshEnabled(Boolean(config.sshSigningEnabled));
+    setCfgSshKey(config.sshSigningKey || '');
     setAuthor((cur) => cur || config.defaultAuthor || '');
   }, [config]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    api.gitSshKeys().then((r) => setSshKeys(r.keys || [])).catch(() => {});
+  }, [settingsOpen]);
 
   const slug = useMemo(() => slugPreview(title), [title]);
 
@@ -102,6 +112,8 @@ export default function WriteSplash() {
         defaultAuthor: cfgDefaultAuthor.trim(),
         gitAuthorName: cfgGitName.trim(),
         gitAuthorEmail: cfgGitEmail.trim(),
+        sshSigningEnabled: cfgSshEnabled,
+        sshSigningKey: cfgSshKey.trim(),
       });
       setSettingsOpen(false);
       await load();
@@ -198,6 +210,46 @@ export default function WriteSplash() {
             <div>
               <label className="label">Default Git Author Email</label>
               <input className="input font-mono text-xs" value={cfgGitEmail} onChange={(e) => setCfgGitEmail(e.target.value)} placeholder="id+user@users.noreply.github.com" />
+            </div>
+            <div className="md:col-span-2 rounded border border-aether-400/30 bg-void-950/60 p-3">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-aether-200">
+                  <input type="checkbox" className="accent-aura-500" checked={cfgSshEnabled} onChange={(e) => setCfgSshEnabled(e.target.checked)} />
+                  Sign new manuscript commits with SSH key (GitHub Verified badge)
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      const r = await api.gitSshKeygen({ email: cfgGitEmail.trim(), saveAsDefault: true });
+                      setSshKeys(r.keys || []);
+                      setCfgSshKey(r.pubPath);
+                      setCfgSshEnabled(true);
+                      notify(r.message);
+                    } catch (err) {
+                      notify(err.message, 'error');
+                    }
+                  }}
+                >
+                  ＋ Generate Signing Key in ~/.ssh/
+                </button>
+              </div>
+              <select
+                className="input font-mono text-xs"
+                value={cfgSshKey}
+                onChange={(e) => setCfgSshKey(e.target.value)}
+              >
+                <option value="">— Choose a public SSH key (.pub) —</option>
+                {sshKeys.map((k) => (
+                  <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
+                    {k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-parchment-400">
+                Your private SSH key stays strictly in <code className="text-aether-300">~/.ssh/</code> (chmod 600) and is never stored inside any repository.
+              </p>
             </div>
           </div>
 

@@ -113,10 +113,10 @@ function Toolbar({ editor, mode, wikiConnected, onWikiLookup }) {
   );
 }
 
-const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, onChange, onWikiOpen, onContext, onStats }, ref) {
+const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, onChange, onWikiOpen, onContext, onStats, onTelemetry }, ref) {
   const { wikiStatus, resolveWiki } = useApp();
   const cb = useRef({});
-  cb.current = { onChange, onWikiOpen, onContext, onStats };
+  cb.current = { onChange, onWikiOpen, onContext, onStats, onTelemetry };
 
   const ctxTimer = useRef(null);
   const emitContext = (ed) => {
@@ -146,6 +146,22 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
     content: html || '',
     editorProps: {
       attributes: { class: 'write-surface', spellcheck: 'true' },
+      handleDOMEvents: {
+        // Non-invasive numeric counters only (never logs or stores key content).
+        keydown: (_view, event) => {
+          if (event.key === 'Backspace' || event.key === 'Delete') {
+            cb.current.onTelemetry?.({ type: 'backspace' });
+          } else if (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key.length === 1 || event.key === 'Enter')) {
+            cb.current.onTelemetry?.({ type: 'keystroke' });
+          }
+          return false;
+        },
+        paste: (_view, event) => {
+          const txt = event.clipboardData?.getData('text/plain') || '';
+          if (txt.length > 0) cb.current.onTelemetry?.({ type: 'paste', chars: txt.length });
+          return false;
+        },
+      },
     },
     onUpdate: ({ editor: ed }) => {
       cb.current.onChange?.(ed.getHTML());

@@ -56,6 +56,26 @@ function previewManuscriptFilename(title, author, sub) {
   return `${last}_${slug}_${date}.docx`;
 }
 
+const EMPTY_TELEMETRY = {
+  keystrokes: 0,
+  backspaces: 0,
+  pastedChars: 0,
+  pasteEvents: 0,
+  activeSeconds: 0,
+  lastActivityAt: 0,
+};
+
+function readTelemetry(project) {
+  try {
+    const raw = localStorage.getItem(`zdoc.telemetry.${project}`);
+    if (!raw) return { ...EMPTY_TELEMETRY };
+    const p = JSON.parse(raw);
+    return { ...EMPTY_TELEMETRY, ...(p && typeof p === 'object' ? p : {}) };
+  } catch {
+    return { ...EMPTY_TELEMETRY };
+  }
+}
+
 export default function WriteStudio() {
   const { project: rawProject } = useParams();
   const project = decodeURIComponent(rawProject || '');
@@ -72,6 +92,9 @@ export default function WriteStudio() {
   const [context, setContext] = useState(null);
   const [reader, setReader] = useState(null);
   const [gitStatus, setGitStatus] = useState(null);
+  const [telemetry, setTelemetry] = useState(() => readTelemetry(project));
+  const telemetryRef = useRef(telemetry);
+  telemetryRef.current = telemetry;
 
   // Layout state
   const [showLeft, setShowLeft] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
@@ -109,6 +132,39 @@ export default function WriteStudio() {
   const saveTimerRef = useRef(null);
   const docRef = useRef(null);
   docRef.current = doc;
+  const sessionDeltaRef = useRef(0);
+
+  // Reset telemetry loader when switching manuscripts
+  useEffect(() => {
+    setTelemetry(readTelemetry(project));
+  }, [project]);
+
+  const recordTelemetry = useCallback((ev) => {
+    setTelemetry((cur) => {
+      const now = Date.now();
+      const gapMs = cur.lastActivityAt ? now - cur.lastActivityAt : 0;
+      const addSec = cur.lastActivityAt && gapMs > 0 && gapMs <= 90000 ? Math.min(90, gapMs / 1000) : 1;
+      const next = {
+        ...cur,
+        activeSeconds: cur.activeSeconds + addSec,
+        lastActivityAt: now,
+        keystrokes: cur.keystrokes + (ev.type === 'keystroke' ? 1 : 0),
+        backspaces: cur.backspaces + (ev.type === 'backspace' ? 1 : 0),
+        pastedChars: cur.pastedChars + (ev.type === 'paste' ? (ev.chars || 0) : 0),
+        pasteEvents: cur.pasteEvents + (ev.type === 'paste' ? 1 : 0),
+      };
+      try { localStorage.setItem(`zdoc.telemetry.${project}`, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, [project]);
+
+  const resetTelemetry = useCallback((newWordBaseline = null) => {
+    const clean = { ...EMPTY_TELEMETRY };
+    setTelemetry(clean);
+    telemetryRef.current = clean;
+    try { localStorage.setItem(`zdoc.telemetry.${project}`, JSON.stringify(clean)); } catch { /* ignore */ }
+    if (newWordBaseline !== null) setSessionBase(newWordBaseline);
+  }, [project]);
 
   const meta = treeData?.project || null;
   const stages = meta?.stages || DEFAULT_STAGES;
@@ -228,7 +284,7 @@ export default function WriteStudio() {
     return () => window.removeEventListener('keydown', onKey);
   }, [flushSave]);
 
-  // Timed Auto-Commit loop when user configures autoCommitMinutes > 0
+  // Timed Auto-Commit (and optional Auto-Push) loop when user configures autoCommitMinutes > 0
   useEffect(() => {
     const mins = Number(meta?.autoCommitMinutes || 0);
     if (!mins || mins < 1) return undefined;
@@ -238,18 +294,33 @@ export default function WriteStudio() {
         const st = await api.gitStatus(project, false);
         if (!st?.isRepo || st.clean) return;
         const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const wantTelemetry = meta?.includeTelemetry !== false;
+        const payloadTelemetry = wantTelemetry
+          ? { ...telemetryRef.current, wordDelta: sessionDeltaRef.current }
+          : null;
         await api.gitCommit(project, {
           stageAll: true,
           message: `Auto-commit checkpoint (${stamp})`,
+          telemetry: payloadTelemetry,
         });
+        resetTelemetry(liveTotalWordsRef.current);
+        let pushedNote = '';
+        if (meta?.autoPush && st.remote) {
+          try {
+            await api.gitPush(project);
+            pushedNote = ' & pushed to private remote';
+          } catch {
+            pushedNote = ' (committed locally; push will retry when online)';
+          }
+        }
         await refreshGit(false);
-        notify(`Auto-committed ${st.files.length} changed file(s) to private Git history.`);
+        notify(`Auto-committed ${st.files.length} changed file(s)${pushedNote}.`);
       } catch {
         // Silent retry next cycle so writing isn't disrupted
       }
     }, mins * 60 * 1000);
     return () => clearInterval(id);
-  }, [meta?.autoCommitMinutes, project, flushSave, refreshGit, notify]);
+  }, [meta?.autoCommitMinutes, meta?.autoPush, meta?.includeTelemetry, project, flushSave, refreshGit, resetTelemetry, notify]);
 
   // Patch current document (debounced by default, or immediate)
   const patchDoc = useCallback(async (patch, immediate = false) => {
@@ -534,7 +605,10 @@ export default function WriteStudio() {
     const prevDocWords = doc?.words || 0;
     return Math.max(0, (meta.totalWords || 0) - prevDocWords + (stats.words || 0));
   }, [meta, doc?.words, stats.words]);
+  const liveTotalWordsRef = useRef(liveTotalWords);
+  liveTotalWordsRef.current = liveTotalWords;
   const sessionDelta = sessionBase !== null ? liveTotalWords - sessionBase : 0;
+  sessionDeltaRef.current = sessionDelta;
   const estPages = Math.max(1, Math.round((stats.words || 0) / 250));
   const changedCount = gitStatus?.files?.length || 0;
 
@@ -719,6 +793,7 @@ export default function WriteStudio() {
                 }}
                 onContext={setContext}
                 onStats={setStats}
+                onTelemetry={recordTelemetry}
               />
               {/* Bottom Word Count / Provenance Status Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-void-600 bg-void-950/75 px-3 py-1 font-mono text-[10px] text-parchment-400">
@@ -734,7 +809,14 @@ export default function WriteStudio() {
                 <div className="flex items-center gap-2">
                   <span className="hidden truncate sm:inline">{doc.path}</span>
                   {meta?.autoCommitMinutes > 0 && (
-                    <span className="rounded bg-aura-800/40 px-1.5 py-0.5 text-aura-200">Auto-commit {meta.autoCommitMinutes}m</span>
+                    <span className="rounded bg-aura-800/40 px-1.5 py-0.5 text-aura-200">
+                      Auto-commit {meta.autoCommitMinutes}m{meta?.autoPush ? ' + Push' : ''}
+                    </span>
+                  )}
+                  {gitStatus?.signing?.sshReady && (
+                    <span className="rounded bg-verdigris-500/15 px-1.5 py-0.5 text-verdigris-300" title="Commits are signed with your local SSH key">
+                      🔑 SSH Signed
+                    </span>
                   )}
                 </div>
               </div>
@@ -821,6 +903,8 @@ export default function WriteStudio() {
                   flushSave={flushSave}
                   notify={notify}
                   sessionDelta={sessionDelta}
+                  telemetry={telemetry}
+                  onResetTelemetry={() => resetTelemetry(liveTotalWords)}
                 />
               )}
             </div>

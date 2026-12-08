@@ -131,6 +131,8 @@ export class Writer {
       created: nowIso(),
       updated: nowIso(),
       autoCommitMinutes: 0,
+      autoPush: false,
+      includeTelemetry: true,
       submission: {
         lastName: resolvedAuthor ? resolvedAuthor.trim().split(/\s+/).pop() : '',
         shortTitle: n.toUpperCase(),
@@ -152,6 +154,8 @@ export class Writer {
         name: n,
         authorName: cfg.gitAuthorName || resolvedAuthor,
         authorEmail: cfg.gitAuthorEmail,
+        sshSigningEnabled: cfg.sshSigningEnabled,
+        sshSigningKey: cfg.sshSigningKey,
       });
     }
     return meta;
@@ -161,7 +165,7 @@ export class Writer {
     const dir = this.projectDir(project);
     const mf = this._metaFile(dir);
     const meta = JSON.parse(fs.readFileSync(mf, 'utf8'));
-    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'repoSlug']) {
+    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'autoPush', 'includeTelemetry', 'repoSlug']) {
       if (patch[k] !== undefined) meta[k] = patch[k];
     }
     meta.updated = nowIso();

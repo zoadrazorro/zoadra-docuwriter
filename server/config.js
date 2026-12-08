@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const USER_CONFIG_DIR = path.join(os.homedir(), '.zoadra-docuwriter');
 export const USER_CONFIG_PATH = path.join(USER_CONFIG_DIR, 'config.json');
+export const ALLOWED_SIGNERS_PATH = path.join(USER_CONFIG_DIR, 'allowed_signers');
 
 export function expandHome(p) {
   if (!p) return p;
@@ -41,7 +42,10 @@ export function readUserConfig() {
 export function writeUserConfig(patch) {
   const cur = readUserConfig();
   const next = { ...cur };
-  for (const k of ['manuscriptsDir', 'wikiUrl', 'wikiEnabled', 'defaultAuthor', 'gitAuthorName', 'gitAuthorEmail', 'python']) {
+  for (const k of [
+    'manuscriptsDir', 'wikiUrl', 'wikiEnabled', 'defaultAuthor',
+    'gitAuthorName', 'gitAuthorEmail', 'sshSigningEnabled', 'sshSigningKey', 'python',
+  ]) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
   fs.mkdirSync(USER_CONFIG_DIR, { recursive: true });
@@ -72,6 +76,9 @@ export function loadConfig(argv = process.argv.slice(2)) {
     defaultAuthor: String(file.defaultAuthor || '').trim(),
     gitAuthorName: String(file.gitAuthorName || '').trim(),
     gitAuthorEmail: String(file.gitAuthorEmail || '').trim(),
+    sshSigningEnabled: Boolean(file.sshSigningEnabled),
+    sshSigningKey: file.sshSigningKey ? path.resolve(expandHome(String(file.sshSigningKey).trim())) : '',
+    allowedSignersPath: ALLOWED_SIGNERS_PATH,
     port: Number(arg('port') || process.env.PORT || file.port || 4848),
     host: arg('host') || (argv.includes('--lan') ? '0.0.0.0' : undefined) || process.env.HOST || file.host || '127.0.0.1',
     open: !argv.includes('--no-open') && file.openBrowser !== false,

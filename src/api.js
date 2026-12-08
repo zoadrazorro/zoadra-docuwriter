@@ -55,6 +55,10 @@ export const api = {
   gitSetRemote: (project, url, name = 'origin') => req('POST', `/api/git/remote?${q({ project })}`, { url, name }),
   gitPush: (project) => req('POST', `/api/git/push?${q({ project })}`),
   gitCreatePrivateGithub: (project, body) => req('POST', `/api/git/github-private?${q({ project })}`, body),
+  gitSshKeys: () => req('GET', '/api/git/ssh-keys'),
+  gitSshKeygen: (body = {}) => req('POST', '/api/git/ssh-keygen', body),
+  gitSshRegisterGithub: (body = {}) => req('POST', '/api/git/ssh-register-github', body),
+  gitSigning: (project, body) => req('POST', `/api/git/signing?${q({ project })}`, body),
 
   // Optional external wiki proxy hook
   wikiStatus: () => req('GET', '/api/wiki/status'),

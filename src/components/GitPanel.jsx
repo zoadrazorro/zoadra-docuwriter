@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
+import { useApp } from '../store.jsx';
 
 function DiffViewer({ title, subtitle, diff, onClose }) {
   const lines = useMemo(() => String(diff || '').replace(/\r\n/g, '\n').split('\n'), [diff]);
@@ -35,6 +36,8 @@ function DiffViewer({ title, subtitle, diff, onClose }) {
                 let cls = 'text-parchment-300';
                 if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('commit ')) {
                   cls = 'font-semibold text-brass-200';
+                } else if (line.startsWith('Good "git" signature') || line.startsWith('Drafting-')) {
+                  cls = 'text-verdigris-300';
                 } else if (line.startsWith('@@')) {
                   cls = 'bg-aether-700/20 text-aether-300';
                 } else if (line.startsWith('+')) {
@@ -74,7 +77,10 @@ export default function GitPanel({
   flushSave,
   notify,
   sessionDelta = 0,
+  telemetry = null,
+  onResetTelemetry,
 }) {
+  const { saveConfig } = useApp();
   const [tab, setTab] = useState('changes');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
@@ -83,12 +89,15 @@ export default function GitPanel({
   const [loadingLog, setLoadingLog] = useState(false);
   const [diffModal, setDiffModal] = useState(null);
 
-  // Remote & Identity inputs
+  // Remote, Identity & SSH Signing inputs
   const [repoName, setRepoName] = useState('');
   const [repoDesc, setRepoDesc] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [idName, setIdName] = useState('');
   const [idEmail, setIdEmail] = useState('');
+  const [sshKeys, setSshKeys] = useState([]);
+  const [selectedKey, setSelectedKey] = useState('');
+  const [saveSigningDefault, setSaveSigningDefault] = useState(true);
 
   useEffect(() => {
     setRepoName(meta?.repoSlug || status?.suggestedRepo || '');
@@ -101,11 +110,22 @@ export default function GitPanel({
     setIdEmail(status?.identity?.email || '');
   }, [status?.remote, status?.identity?.name, status?.identity?.email]);
 
-  // If user has manually staged individual files, default stageAllOnCommit to false so their selection is respected.
   useEffect(() => {
     if ((status?.stagedCount || 0) > 0) setStageAllOnCommit(false);
     else setStageAllOnCommit(true);
   }, [status?.stagedCount]);
+
+  const loadSshKeys = useCallback(async () => {
+    try {
+      const r = await api.gitSshKeys();
+      setSshKeys(r.keys || []);
+      setSelectedKey((cur) => cur || status?.signing?.keyPath || r.defaultKey || r.keys?.[0]?.pubPath || '');
+    } catch { /* ignore */ }
+  }, [status?.signing?.keyPath]);
+
+  useEffect(() => {
+    if (tab === 'remote') loadSshKeys();
+  }, [tab, loadSshKeys]);
 
   const loadLog = useCallback(async () => {
     if (!status?.isRepo) { setLog([]); return; }
@@ -164,7 +184,6 @@ export default function GitPanel({
 
   const inspectFileDiff = (file) => runAction('Loading diff…', async () => {
     await flushSave?.();
-    // Show unstaged diff if unstaged/untracked, else staged diff
     const wantStaged = !file.unstaged && file.staged;
     const res = await api.gitDiff(project, file.path, wantStaged);
     setDiffModal({
@@ -183,7 +202,6 @@ export default function GitPanel({
     const parts = [];
     if (staged.diff?.trim()) parts.push(`# --- STAGED CHANGES ---\n${staged.diff.trim()}`);
     if (unstaged.diff?.trim()) parts.push(`# --- UNSTAGED CHANGES ---\n${unstaged.diff.trim()}`);
-    // Append untracked .md previews
     for (const f of (status?.files || []).filter((x) => x.untracked)) {
       const u = await api.gitDiff(project, f.path, false);
       if (u.diff?.trim()) parts.push(u.diff.trim());
@@ -199,7 +217,7 @@ export default function GitPanel({
     const res = await api.gitShowCommit(project, c.hash);
     setDiffModal({
       title: `${c.shortHash} — ${c.subject}`,
-      subtitle: `${c.author} · ${fmtDate(c.date)}${c.stat ? ` · ${c.stat}` : ''}`,
+      subtitle: `${c.author} · ${fmtDate(c.date)}${c.signed ? ' · SSH Signed' : ''}${c.stat ? ` · ${c.stat}` : ''}`,
       diff: res.diff,
     });
   });
@@ -221,18 +239,26 @@ export default function GitPanel({
     }
   };
 
+  const includeTelemetry = meta?.includeTelemetry !== false;
+
   const handleCommit = (andPush = false) => runAction(andPush ? 'Committing & pushing…' : 'Committing…', async () => {
     await flushSave?.();
+    const payloadTelemetry = includeTelemetry && telemetry
+      ? { ...telemetry, wordDelta: sessionDelta }
+      : null;
     const res = await api.gitCommit(project, {
       message: message.trim(),
       stageAll: stageAllOnCommit,
+      telemetry: payloadTelemetry,
     });
     setMessage('');
+    onResetTelemetry?.();
+    const sigTag = res.commit?.signed ? ' (SSH signed)' : '';
     if (andPush) {
       await api.gitPush(project);
-      notify(`Committed ${res.commit?.shortHash || ''} and pushed to private remote.`);
+      notify(`Committed ${res.commit?.shortHash || ''}${sigTag} and pushed to private remote.`);
     } else {
-      notify(`Committed ${res.commit?.shortHash || ''}: ${res.commit?.subject || 'Saved'}`);
+      notify(`Committed ${res.commit?.shortHash || ''}${sigTag}: ${res.commit?.subject || 'Saved'}`);
     }
     await onRefresh(false);
     if (tab === 'log') loadLog();
@@ -277,9 +303,44 @@ export default function GitPanel({
     });
   };
 
+  const handleGenerateKey = () => runAction('Generating Ed25519 SSH key…', async () => {
+    const res = await api.gitSshKeygen({ email: idEmail.trim(), saveAsDefault: true });
+    setSshKeys(res.keys || []);
+    setSelectedKey(res.pubPath);
+    await api.gitSigning(project, { enabled: true, keyPath: res.pubPath, email: idEmail.trim() });
+    await onRefresh(false);
+    notify(res.message);
+  });
+
+  const handleApplySigning = (enabled) => runAction(enabled ? 'Enabling SSH signing…' : 'Disabling SSH signing…', async () => {
+    await api.gitSigning(project, { enabled, keyPath: selectedKey, email: idEmail.trim() });
+    if (saveSigningDefault) {
+      await saveConfig({ sshSigningEnabled: enabled, sshSigningKey: enabled ? selectedKey : '' });
+    }
+    await onRefresh(false);
+    notify(enabled ? 'SSH commit signing enabled (private key stays strictly in ~/.ssh/).' : 'SSH commit signing disabled for this manuscript.');
+  });
+
+  const handleRegisterGithubKey = () => runAction('Registering public signing key on GitHub…', async () => {
+    await api.gitSshRegisterGithub({ pubPath: selectedKey, title: 'Zoadra Docuwriter (Signing)' });
+    notify('Public SSH signing key added to GitHub! Pushed signed commits will show the green Verified badge.');
+  });
+
+  const copySelectedPubKey = async () => {
+    const k = sshKeys.find((x) => x.pubPath === selectedKey);
+    if (!k?.publicKeyLine) return;
+    try {
+      await navigator.clipboard.writeText(k.publicKeyLine);
+      notify('Copied public key (.pub) to clipboard — paste into GitHub Settings → SSH and GPG keys → Signing Key.');
+    } catch { /* ignore */ }
+  };
+
   const missingIdentity = status?.isRepo && (!status.identity?.name || !status.identity?.email);
   const files = status?.files || [];
   const canCommit = files.length > 0 && (stageAllOnCommit || (status?.stagedCount || 0) > 0);
+  const activeMins = telemetry?.activeSeconds
+    ? (telemetry.activeSeconds < 60 ? '<1m' : `${Math.round(telemetry.activeSeconds / 60)}m`)
+    : '0m';
 
   if (!status) {
     return <div className="p-4 text-center font-mono text-xs text-parchment-400">Checking manuscript repository…</div>;
@@ -308,7 +369,7 @@ export default function GitPanel({
     <div className="flex h-full min-h-0 flex-col text-xs">
       {/* Repo header */}
       <div className="border-b border-void-600 bg-void-950/60 px-2.5 py-2">
-        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="rounded bg-aura-800/60 px-1.5 py-0.5 font-mono text-[10px] text-aura-200">⎇ {status.branch || 'main'}</span>
             <span className="font-mono text-[10px] text-parchment-400">{status.totalCommits} commits</span>
@@ -317,11 +378,23 @@ export default function GitPanel({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setTab('remote')}
+              title={status.signing?.sshReady ? `SSH commit signing active (${status.signing.keyPath})` : 'Click to enable SSH commit signing for GitHub Verified badges'}
+              className={`rounded border px-1.5 py-0.5 font-mono text-[9px] ${
+                status.signing?.sshReady
+                  ? 'border-verdigris-400/40 bg-verdigris-500/10 text-verdigris-300'
+                  : 'border-void-500 bg-void-900 text-parchment-400 hover:border-brass-400 hover:text-brass-200'
+              }`}
+            >
+              {status.signing?.sshReady ? '🔑 Signed' : '🔑 Sign'}
+            </button>
             {status.remote ? (
               <span title={status.remote} className="rounded border border-verdigris-400/40 bg-verdigris-500/10 px-1.5 py-0.5 font-mono text-[9px] text-verdigris-300">🔒 remote</span>
             ) : (
               <button type="button" onClick={() => setTab('remote')} className="rounded border border-brass-500/40 bg-brass-600/20 px-1.5 py-0.5 font-mono text-[9px] text-brass-200 hover:border-brass-300">
-                + Private Remote
+                + Remote
               </button>
             )}
             <button type="button" className="btn-ghost px-1 py-0.5 text-xs" title="Refresh Git status" disabled={Boolean(busy)} onClick={() => onRefresh(true)}>⟳</button>
@@ -334,8 +407,8 @@ export default function GitPanel({
       <div className="flex border-b border-void-600">
         {[
           ['changes', `Changes${files.length ? ` (${files.length})` : ''}`],
-          ['log', `Audit Log`],
-          ['remote', `Remote${!status.remote || missingIdentity ? ' •' : ''}`],
+          ['log', 'Audit Log'],
+          ['remote', `Setup${!status.remote || !status.signing?.sshReady || missingIdentity ? ' •' : ''}`],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -352,29 +425,67 @@ export default function GitPanel({
 
       {/* CHANGES TAB */}
       {tab === 'changes' && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2.5 space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col space-y-3 overflow-y-auto p-2.5">
           {missingIdentity && (
             <div className="rounded border border-ember-500/50 bg-rust-700/25 p-2 text-[11px] text-ember-300">
               Git author name/email not configured yet.{' '}
-              <button type="button" className="underline" onClick={() => setTab('remote')}>Set in Remote &amp; ID</button>
+              <button type="button" className="underline" onClick={() => setTab('remote')}>Configure in Setup</button>
             </div>
           )}
 
-          {/* Auto-commit cadence */}
-          <div className="flex items-center justify-between gap-2 rounded border border-void-600 bg-void-950/50 px-2 py-1.5">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-parchment-400" title="Automatically commit dirty .md files on a timer for verifiable drafting cadence">
-              Timed auto-commit
-            </span>
-            <select
-              className="rounded border border-void-500 bg-void-900 px-1.5 py-0.5 font-mono text-[11px] text-parchment-100"
-              value={Number(meta?.autoCommitMinutes || 0)}
-              onChange={(e) => onUpdateMeta?.({ autoCommitMinutes: Number(e.target.value) })}
-            >
-              <option value={0}>Off (manual)</option>
-              <option value={10}>Every 10 min</option>
-              <option value={15}>Every 15 min</option>
-              <option value={30}>Every 30 min</option>
-            </select>
+          {/* Auto-commit + Auto-push cadence */}
+          <div className="space-y-1.5 rounded border border-void-600 bg-void-950/50 p-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-parchment-400" title="Automatically commit dirty .md files on a timer for fine-grained drafting cadence">
+                Timed auto-commit
+              </span>
+              <select
+                className="rounded border border-void-500 bg-void-900 px-1.5 py-0.5 font-mono text-[11px] text-parchment-100"
+                value={Number(meta?.autoCommitMinutes || 0)}
+                onChange={(e) => onUpdateMeta?.({ autoCommitMinutes: Number(e.target.value) })}
+              >
+                <option value={0}>Off (manual)</option>
+                <option value={5}>Every 5 min</option>
+                <option value={10}>Every 10 min</option>
+                <option value={15}>Every 15 min</option>
+                <option value={30}>Every 30 min</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-parchment-300" title="Pushes immediately after each auto-commit so GitHub records server-side receive timestamps">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                disabled={!status.remote}
+                checked={Boolean(meta?.autoPush && status.remote)}
+                onChange={(e) => onUpdateMeta?.({ autoPush: e.target.checked })}
+              />
+              <span>
+                Auto-push to private remote{!status.remote ? ' (link remote first)' : ''}
+              </span>
+            </label>
+          </div>
+
+          {/* Non-invasive session telemetry preview */}
+          <div className="space-y-1.5 rounded border border-void-600 bg-void-950/50 p-2">
+            <label className="flex items-center gap-2 text-[11px] text-parchment-200">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                checked={includeTelemetry}
+                onChange={(e) => onUpdateMeta?.({ includeTelemetry: e.target.checked })}
+              />
+              Attach drafting telemetry trailers
+            </label>
+            {includeTelemetry && telemetry && (
+              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-parchment-400">
+                <span title="Typing keystrokes since last commit">⌨ {(telemetry.keystrokes || 0).toLocaleString()}</span>
+                <span title="Backspace/Delete revisions">⌫ {(telemetry.backspaces || 0).toLocaleString()}</span>
+                <span title="Characters pasted from clipboard" className={(telemetry.pastedChars || 0) === 0 ? 'text-verdigris-300' : 'text-brass-300'}>
+                  📋 {(telemetry.pastedChars || 0).toLocaleString()} pasted
+                </span>
+                <span title="Active drafting time (pauses when idle)">⏱ {activeMins}</span>
+              </div>
+            )}
           </div>
 
           {/* Changed files */}
@@ -404,7 +515,7 @@ export default function GitPanel({
                 )}
               </div>
             ) : (
-              <ul className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+              <ul className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
                 {files.map((f) => (
                   <li key={f.path} className="flex items-center justify-between gap-1 rounded border border-void-600 bg-void-900/70 px-2 py-1">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -486,7 +597,7 @@ export default function GitPanel({
                 disabled={Boolean(busy) || !canCommit}
                 onClick={() => handleCommit(false)}
               >
-                Commit
+                {status.signing?.sshReady ? '🔑 Signed Commit' : 'Commit'}
               </button>
               {status.remote && (
                 <button
@@ -535,11 +646,25 @@ export default function GitPanel({
                     onClick={() => inspectCommit(c)}
                     className="w-full rounded border border-void-600 bg-void-900/60 p-2 text-left transition hover:border-aether-400/50 hover:bg-void-850"
                   >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-brass-300">{c.shortHash}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[11px] font-semibold text-brass-300">{c.shortHash}</span>
+                        {c.verified ? (
+                          <span className="rounded bg-verdigris-500/20 px-1 py-0.5 font-mono text-[9px] text-verdigris-300">✓ Verified</span>
+                        ) : c.signed ? (
+                          <span className="rounded bg-aether-700/35 px-1 py-0.5 font-mono text-[9px] text-aether-200">🔑 Signed</span>
+                        ) : null}
+                      </div>
                       <span className="font-mono text-[10px] text-parchment-400" title={fmtDate(c.date)}>{c.relativeDate}</span>
                     </div>
                     <div className="mt-0.5 text-xs text-parchment-100">{c.subject}</div>
+                    {c.telemetry?.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1 font-mono text-[9px] text-aether-300/90">
+                        {c.telemetry.map((t) => (
+                          <span key={t} className="rounded bg-void-950/80 px-1 py-0.5">{t.replace(/^Drafting-/, '')}</span>
+                        ))}
+                      </div>
+                    )}
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-parchment-400">
                       <span>{c.author}</span>
                       {c.stat && <span className="text-verdigris-300/90">{c.stat}</span>}
@@ -552,9 +677,86 @@ export default function GitPanel({
         </div>
       )}
 
-      {/* REMOTE & IDENTITY TAB */}
+      {/* SETUP TAB: SSH Signing, Private Remote & Author Identity */}
       {tab === 'remote' && (
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2.5">
+          {/* SSH Commit Signing */}
+          <section className="space-y-2 rounded border border-aether-400/35 bg-void-950/75 p-2.5">
+            <div className="flex items-center justify-between">
+              <div className="font-mono text-[10px] uppercase tracking-widest text-aether-300">
+                🔑 SSH Commit Signing
+              </div>
+              <span className={`font-mono text-[9px] ${status.signing?.sshReady ? 'text-verdigris-300' : 'text-parchment-400'}`}>
+                {status.signing?.sshReady ? 'ACTIVE' : 'OFF'}
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-parchment-400">
+              Signs every commit for GitHub&apos;s green <strong className="text-verdigris-300">Verified</strong> badge. Your <strong className="text-parchment-200">private key stays strictly in ~/.ssh/</strong> — never copied into any repo, config, or .env.
+            </p>
+
+            <div>
+              <label className="label">Local Public Key (.pub in ~/.ssh/)</label>
+              <select
+                className="input py-1 font-mono text-[11px]"
+                value={selectedKey}
+                onChange={(e) => setSelectedKey(e.target.value)}
+              >
+                <option value="">— Select an SSH public key —</option>
+                {sshKeys.map((k) => (
+                  <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
+                    {k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" className="btn btn-sm flex-1" disabled={Boolean(busy)} onClick={handleGenerateKey}>
+                ＋ Generate Signing Key
+              </button>
+              {selectedKey && (
+                <button type="button" className="btn btn-sm" onClick={copySelectedPubKey}>Copy .pub</button>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-parchment-300">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                checked={saveSigningDefault}
+                onChange={(e) => setSaveSigningDefault(e.target.checked)}
+              />
+              Also set as default for all new manuscripts
+            </label>
+
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                className="btn-primary btn-sm flex-1"
+                disabled={Boolean(busy) || !selectedKey}
+                onClick={() => handleApplySigning(true)}
+              >
+                {status.signing?.sshReady ? 'Update Key' : 'Enable SSH Signing'}
+              </button>
+              {status.signing?.sshReady && (
+                <button type="button" className="btn btn-sm" disabled={Boolean(busy)} onClick={() => handleApplySigning(false)}>
+                  Disable
+                </button>
+              )}
+            </div>
+
+            {selectedKey && status.gh?.authenticated && (
+              <button
+                type="button"
+                className="btn-green btn-sm w-full"
+                disabled={Boolean(busy)}
+                onClick={handleRegisterGithubKey}
+              >
+                Register .pub as GitHub Signing Key
+              </button>
+            )}
+          </section>
+
           {/* One-click Private GitHub Repo */}
           <section className="rounded border border-verdigris-400/35 bg-void-950/70 p-2.5">
             <div className="font-mono text-[10px] uppercase tracking-widest text-verdigris-300">
