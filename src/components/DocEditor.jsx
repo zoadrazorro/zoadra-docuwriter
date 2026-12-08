@@ -169,6 +169,11 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
           if (txt.length > 0) cb.current.onTelemetry?.({ type: 'paste', chars: txt.length });
           return false;
         },
+        drop: (_view, event) => {
+          const txt = event.dataTransfer?.getData('text/plain') || '';
+          if (txt.length > 0) cb.current.onTelemetry?.({ type: 'drop', chars: txt.length });
+          return false;
+        },
       },
     },
     onUpdate: ({ editor: ed }) => {

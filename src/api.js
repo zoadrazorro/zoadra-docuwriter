@@ -65,6 +65,7 @@ export const api = {
   gitSshKeygen: (body = {}) => req('POST', '/api/git/ssh-keygen', body),
   gitSshRegisterGithub: (body = {}) => req('POST', '/api/git/ssh-register-github', body),
   gitSigning: (project, body) => req('POST', `/api/git/signing?${q({ project })}`, body),
+  gitTimestamp: (project, hash = 'HEAD') => req('POST', `/api/git/timestamp?${q({ project })}`, { hash }),
 
   // Optional external wiki proxy hook
   wikiStatus: () => req('GET', '/api/wiki/status'),

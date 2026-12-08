@@ -133,6 +133,8 @@ export class Writer {
       autoCommitMinutes: 0,
       autoPush: false,
       includeTelemetry: true,
+      strictTelemetry: false,
+      enableRfc3161: true,
       requireTouchId: Boolean(cfg.requireTouchId),
       submission: {
         lastName: resolvedAuthor ? resolvedAuthor.trim().split(/\s+/).pop() : '',
@@ -147,8 +149,8 @@ export class Writer {
       stages: STAGES,
     };
     fs.writeFileSync(path.join(dir, 'manuscript.json'), JSON.stringify(meta, null, 2));
-    // Add a clean manuscript README so the private Git repository is immediately legible to editors/publishers.
-    const readme = `# ${n}\n\n${resolvedAuthor ? `**Author:** ${resolvedAuthor}\n\n` : ''}${description ? `${description}\n\n` : ''}Manuscript prose repository managed with [Zoadra Docuwriter](https://github.com/zoadrazorro/zoadra-docuwriter).\nEvery chapter and scene is stored as plain Markdown (\`.md\`) for line-by-line revision history.\n`;
+    // Add a clean manuscript README so the private Git repository is immediately verifiable by editors/publishers.
+    const readme = `# ${n}\n\n${resolvedAuthor ? `**Author:** ${resolvedAuthor}\n\n` : ''}${description ? `${description}\n\n` : ''}Manuscript prose repository managed with [Zoadra Docuwriter](https://github.com/zoadrazorro/zoadra-docuwriter).\nEvery chapter and scene is stored as plain Markdown (\`.md\`) for line-by-line revision auditing.\n\n## Verifying Signatures & External Timestamps\n\n\`\`\`bash\ngit config --local gpg.ssh.allowedSignersFile ./allowed_signers\ngit log --show-signature --notes=rfc3161 --stat\n\`\`\`\n`;
     fs.writeFileSync(path.join(dir, 'README.md'), readme, 'utf8');
     if (initGit) {
       await initRepo(dir, {
@@ -166,7 +168,7 @@ export class Writer {
     const dir = this.projectDir(project);
     const mf = this._metaFile(dir);
     const meta = JSON.parse(fs.readFileSync(mf, 'utf8'));
-    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'autoPush', 'includeTelemetry', 'requireTouchId', 'repoSlug']) {
+    for (const k of ['description', 'author', 'settings', 'submission', 'goal', 'autoCommitMinutes', 'autoPush', 'includeTelemetry', 'strictTelemetry', 'enableRfc3161', 'requireTouchId', 'repoSlug']) {
       if (patch[k] !== undefined) meta[k] = patch[k];
     }
     meta.updated = nowIso();

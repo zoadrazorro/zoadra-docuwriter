@@ -34,6 +34,7 @@ import {
   generateSshSigningKey,
   registerGithubSigningKey,
   setRepoSigning,
+  stampCommitRfc3161,
 } from './git.js';
 
 let cfg = loadConfig();
@@ -41,6 +42,59 @@ const getCfg = () => cfg;
 const writer = new Writer(getCfg);
 
 const app = express();
+
+// ---- DNS-rebinding & cross-origin protection ----
+// Restrict Host and mutating Origin headers strictly to loopback (plus LAN IPs only when bound with --lan).
+function allowedHostnames() {
+  const set = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+  if (cfg.host === '0.0.0.0' || cfg.host === '::') {
+    for (const nets of Object.values(os.networkInterfaces())) {
+      for (const n of nets || []) {
+        if (n.family === 'IPv4' && !n.internal) set.add(n.address);
+      }
+    }
+  } else if (cfg.host) {
+    set.add(cfg.host);
+  }
+  return set;
+}
+
+function parseHostname(hostHeader) {
+  const raw = String(hostHeader || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end >= 0 ? raw.slice(0, end + 1) : '';
+  }
+  return raw.split(':')[0];
+}
+
+app.use((req, res, next) => {
+  const allowed = allowedHostnames();
+  const hostName = parseHostname(req.headers.host);
+  if (!hostName || !allowed.has(hostName)) {
+    res.status(403).json({ error: 'Forbidden: disallowed Host header (DNS-rebinding protection).' });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    try {
+      const u = new URL(origin);
+      const originHost = u.hostname.toLowerCase();
+      const originPort = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      const allowedPorts = new Set([cfg.port, 5175]);
+      if (!allowed.has(originHost) || !allowedPorts.has(originPort)) {
+        res.status(403).json({ error: 'Forbidden: cross-origin mutation blocked.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Forbidden: invalid Origin header.' });
+      return;
+    }
+  }
+  next();
+});
+
 app.use(express.json({ limit: '40mb' }));
 
 const wrap = (fn) => async (req, res) => {
@@ -214,12 +268,18 @@ app.post('/api/git/ssh-keygen', wrap(async (req) => {
   const res = await generateSshSigningKey({
     email: req.body?.email || cfg.gitAuthorEmail,
     keyName: req.body?.keyName || 'zoadra_docuwriter_ed25519',
+    passphrase: req.body?.passphrase || '',
   });
   if (req.body?.saveAsDefault !== false) {
     writeUserConfig({ sshSigningKey: res.pubPath, sshSigningEnabled: true });
     cfg = { ...cfg, sshSigningKey: res.pubPath, sshSigningEnabled: true };
   }
   return { ...res, keys: listLocalSshPublicKeys() };
+}));
+
+app.post('/api/git/timestamp', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return stampCommitRfc3161(dir, req.body?.hash || 'HEAD', req.body?.tsaUrl || '');
 }));
 
 app.post('/api/git/ssh-register-github', wrap((req) => registerGithubSigningKey(
@@ -262,23 +322,30 @@ app.post('/api/git/unstage', wrap((req) => {
 app.post('/api/git/commit', wrap(async (req) => {
   const project = q(req, 'project');
   const dir = writer.projectDir(project);
-  // Read manuscript meta to check whether Touch ID author presence is required
+  // Read manuscript meta to check Touch ID, strict telemetry, and RFC 3161 settings
   let projMeta = {};
   try {
     const mf = fs.existsSync(path.join(dir, 'manuscript.json')) ? path.join(dir, 'manuscript.json') : path.join(dir, 'project.json');
     projMeta = JSON.parse(fs.readFileSync(mf, 'utf8'));
   } catch { /* ignore */ }
+  const preSt = await repoStatus(dir);
+  const willStage = Boolean(req.body?.stageAll) || Boolean(req.body?.files?.length);
+  if (preSt.files.length === 0 || (!willStage && preSt.stagedCount === 0)) {
+    const e = new Error('Nothing staged to commit. Stage changes or enable "Stage all".');
+    e.status = 400;
+    throw e;
+  }
+
   const mustVerify = projMeta.requireTouchId !== undefined ? Boolean(projMeta.requireTouchId) : Boolean(cfg.requireTouchId);
+  const isHardwareKey = Boolean(preSt.signing?.sshReady && preSt.signing?.hardwareBacked);
   let presenceTrailer = '';
-  if (mustVerify) {
-    // Only prompt Touch ID if there is actually something to commit!
-    const preSt = await repoStatus(dir);
-    const willStage = Boolean(req.body?.stageAll) || Boolean(req.body?.files?.length);
-    if (preSt.files.length === 0 || (!willStage && preSt.stagedCount === 0)) {
-      const e = new Error('Nothing staged to commit. Stage changes or enable "Stage all".');
-      e.status = 400;
-      throw e;
-    }
+
+  if (isHardwareKey) {
+    // Hardware-gated key (Apple Secure Enclave via Secretive or FIDO2 sk-ssh):
+    // The cryptographic signature itself requires physical biometric/hardware touch!
+    presenceTrailer = `Author-Presence: Hardware-Biometric-Key (${preSt.signing.keyProviderLabel})`;
+  } else if (mustVerify) {
+    // Software key + app-level macOS Touch ID gate — label honestly as app-gated, not hardware-bound.
     const p = await verifyAuthorPresence({
       requireTouchId: true,
       fallbackMode: cfg.presenceFallbackMode,
@@ -287,8 +354,15 @@ app.post('/api/git/commit', wrap(async (req) => {
       storedHash: cfg.backupPasswordHash,
       reason: `Confirm physical author presence to sign commit for "${project}"`,
     });
-    presenceTrailer = p.trailer;
+    presenceTrailer = p.method === 'touchid'
+      ? 'Author-Presence: App-Touch-ID-Gate (software-key; not hardware-bound)'
+      : p.trailer;
   }
+
+  const enableRfc3161 = req.body?.rfc3161 !== undefined
+    ? Boolean(req.body.rfc3161)
+    : (projMeta.enableRfc3161 !== false);
+
   return commitChanges(dir, {
     message: req.body?.message,
     stageAll: Boolean(req.body?.stageAll),
@@ -296,7 +370,9 @@ app.post('/api/git/commit', wrap(async (req) => {
     authorName: req.body?.authorName || '',
     authorEmail: req.body?.authorEmail || '',
     telemetry: req.body?.telemetry || null,
+    strictTelemetry: Boolean(projMeta.strictTelemetry),
     presenceTrailer,
+    rfc3161: enableRfc3161,
   });
 }));
 

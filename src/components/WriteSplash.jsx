@@ -221,44 +221,36 @@ export default function WriteSplash() {
               <label className="label">Default Git Author Email</label>
               <input className="input font-mono text-xs" value={cfgGitEmail} onChange={(e) => setCfgGitEmail(e.target.value)} placeholder="id+user@users.noreply.github.com" />
             </div>
-            <div className="md:col-span-2 rounded border border-aether-400/30 bg-void-950/60 p-3">
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="md:col-span-2 rounded border border-aether-400/30 bg-void-950/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex items-center gap-2 text-xs font-medium text-aether-200">
                   <input type="checkbox" className="accent-aura-500" checked={cfgSshEnabled} onChange={(e) => setCfgSshEnabled(e.target.checked)} />
                   Sign new manuscript commits with SSH key (GitHub Verified badge)
                 </label>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    try {
-                      const r = await api.gitSshKeygen({ email: cfgGitEmail.trim(), saveAsDefault: true });
-                      setSshKeys(r.keys || []);
-                      setCfgSshKey(r.pubPath);
-                      setCfgSshEnabled(true);
-                      notify(r.message);
-                    } catch (err) {
-                      notify(err.message, 'error');
-                    }
-                  }}
+                <a
+                  href="https://github.com/maxgoedjen/secretive"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-sm text-[11px]"
+                  title="Recommended for hardware-enforced Touch ID on every signature"
                 >
-                  ＋ Generate Signing Key in ~/.ssh/
-                </button>
+                  🛡️ Recommended: Secretive Secure Enclave ↗
+                </a>
               </div>
               <select
                 className="input font-mono text-xs"
                 value={cfgSshKey}
                 onChange={(e) => setCfgSshKey(e.target.value)}
               >
-                <option value="">— Choose a public SSH key (.pub) —</option>
+                <option value="">— Choose a public SSH key (.pub — Secure Enclave or ~/.ssh/) —</option>
                 {sshKeys.map((k) => (
                   <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
-                    {k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
+                    {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
                   </option>
                 ))}
               </select>
-              <p className="mt-1 text-[11px] text-parchment-400">
-                Your private SSH key stays strictly in <code className="text-aether-300">~/.ssh/</code> (chmod 600) or Apple Secure Enclave (Secretive) and is never stored inside any repository.
+              <p className="text-[11px] text-parchment-400">
+                For cryptographic hardware-enforced Touch ID on every signature, choose a Touch-ID-locked Secure Enclave key in Secretive (or a FIDO2 <code className="text-aether-300">sk-ssh</code> key). Passphrase-protected software keys can also be generated inside each manuscript&apos;s <strong>Git → Setup</strong> tab.
               </p>
             </div>
             <div className="md:col-span-2 rounded border border-aura-400/30 bg-void-950/60 p-3 space-y-2">

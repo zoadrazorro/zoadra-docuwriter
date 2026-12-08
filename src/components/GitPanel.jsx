@@ -37,8 +37,8 @@ function DiffViewer({ title, subtitle, diff, onClose }) {
                 let cls = 'text-parchment-300';
                 if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('commit ')) {
                   cls = 'font-semibold text-brass-200';
-                } else if (line.startsWith('Good "git" signature') || line.startsWith('Drafting-') || line.startsWith('Author-Presence:')) {
-                  cls = 'text-verdigris-300';
+                } else if (line.startsWith('Good "git" signature') || line.startsWith('Drafting-') || line.startsWith('Author-Presence:') || line.startsWith('RFC3161-')) {
+                  cls = line.includes('mismatch') ? 'text-ember-300 font-semibold' : 'text-verdigris-300';
                 } else if (line.startsWith('@@')) {
                   cls = 'bg-aether-700/20 text-aether-300';
                 } else if (line.startsWith('+')) {
@@ -102,6 +102,9 @@ export default function GitPanel({
   const [sshKeys, setSshKeys] = useState([]);
   const [selectedKey, setSelectedKey] = useState('');
   const [saveSigningDefault, setSaveSigningDefault] = useState(true);
+  const [keygenOpen, setKeygenOpen] = useState(false);
+  const [keygenPw, setKeygenPw] = useState('');
+  const [keygenPw2, setKeygenPw2] = useState('');
 
   useEffect(() => {
     setRepoName(meta?.repoSlug || status?.suggestedRepo || '');
@@ -247,15 +250,20 @@ export default function GitPanel({
   };
 
   const includeTelemetry = meta?.includeTelemetry !== false;
+  const strictTelemetry = Boolean(meta?.strictTelemetry);
+  const enableRfc3161 = meta?.enableRfc3161 !== false;
+  const isHardwareKey = Boolean(status?.signing?.sshReady && status?.signing?.hardwareBacked);
   const requireTouchId = meta?.requireTouchId !== undefined ? Boolean(meta.requireTouchId) : Boolean(config?.requireTouchId);
   const fallbackMode = config?.presenceFallbackMode || 'macos-passcode';
 
   const handleCommit = async (andPush = false, opts = {}) => {
     const label = opts.useFallback
       ? 'Verifying emergency fallback & committing…'
-      : requireTouchId
-        ? (andPush ? 'Waiting for Touch ID to commit & push…' : 'Waiting for Touch ID fingerprint…')
-        : (andPush ? 'Committing & pushing…' : 'Committing…');
+      : isHardwareKey
+        ? 'Waiting for hardware biometric key signature…'
+        : requireTouchId
+          ? (andPush ? 'Waiting for Touch ID to commit & push…' : 'Waiting for Touch ID fingerprint…')
+          : (andPush ? 'Committing & pushing…' : 'Committing…');
     setBusy(label);
     try {
       await flushSave?.();
@@ -268,14 +276,17 @@ export default function GitPanel({
         telemetry: payloadTelemetry,
         useFallback: Boolean(opts.useFallback),
         backupPassword: opts.backupPassword || '',
+        rfc3161: enableRfc3161,
       });
       setMessage('');
       setFallbackModal(null);
       setFallbackPw('');
       onResetTelemetry?.();
       const tags = [
-        requireTouchId ? (opts.useFallback ? 'fallback verified' : 'Touch ID') : '',
-        res.commit?.signed ? 'SSH signed' : '',
+        isHardwareKey ? 'hardware signed' : (requireTouchId ? (opts.useFallback ? 'fallback verified' : 'app Touch ID') : ''),
+        !isHardwareKey && res.commit?.signed ? 'SSH signed' : '',
+        res.timestamp?.ok ? 'RFC 3161 stamped' : '',
+        res.consistency === 'mismatch' ? '⚠ diff mismatch' : '',
       ].filter(Boolean).join(' · ');
       const suffix = tags ? ` (${tags})` : '';
       if (andPush) {
@@ -287,7 +298,7 @@ export default function GitPanel({
       await onRefresh(false);
       if (tab === 'log') loadLog();
     } catch (e) {
-      if ((e.code === 'TOUCHID_FAILED' || e.code === 'TOUCHID_UNAVAILABLE') && fallbackMode !== 'none') {
+      if ((e.code === 'TOUCHID_FAILED' || e.code === 'TOUCHID_UNAVAILABLE') && fallbackMode !== 'none' && !isHardwareKey) {
         setFallbackModal({ andPush, error: e.message });
       } else {
         notify(e.message, 'error');
@@ -295,6 +306,16 @@ export default function GitPanel({
     } finally {
       setBusy('');
     }
+  };
+
+  const handleStampCommit = (e, hash) => {
+    e.stopPropagation();
+    runAction('Requesting RFC 3161 external timestamp…', async () => {
+      const res = await api.gitTimestamp(project, hash);
+      if (!res.ok) throw new Error(res.error || 'RFC 3161 timestamp request failed.');
+      notify(`Attached RFC 3161 timestamp (${res.genTime || 'granted'}) to ${hash.slice(0, 7)}.`);
+      await loadLog();
+    });
   };
 
   const handlePush = () => runAction('Pushing to remote…', async () => {
@@ -336,14 +357,22 @@ export default function GitPanel({
     });
   };
 
-  const handleGenerateKey = () => runAction('Generating Ed25519 SSH key…', async () => {
-    const res = await api.gitSshKeygen({ email: idEmail.trim(), saveAsDefault: true });
-    setSshKeys(res.keys || []);
-    setSelectedKey(res.pubPath);
-    await api.gitSigning(project, { enabled: true, keyPath: res.pubPath, email: idEmail.trim() });
-    await onRefresh(false);
-    notify(res.message);
-  });
+  const handleGenerateKey = (e) => {
+    e.preventDefault();
+    if (keygenPw.length < 8) { notify('Passphrase must be at least 8 characters.', 'error'); return; }
+    if (keygenPw !== keygenPw2) { notify('Passphrases do not match.', 'error'); return; }
+    runAction('Generating passphrase-protected Ed25519 SSH key…', async () => {
+      const res = await api.gitSshKeygen({ email: idEmail.trim(), passphrase: keygenPw, saveAsDefault: true });
+      setSshKeys(res.keys || []);
+      setSelectedKey(res.pubPath);
+      setKeygenOpen(false);
+      setKeygenPw('');
+      setKeygenPw2('');
+      await api.gitSigning(project, { enabled: true, keyPath: res.pubPath, email: idEmail.trim() });
+      await onRefresh(false);
+      notify(res.message);
+    });
+  };
 
   const handleApplySigning = (enabled) => runAction(enabled ? 'Enabling SSH signing…' : 'Disabling SSH signing…', async () => {
     await api.gitSigning(project, { enabled, keyPath: selectedKey, email: idEmail.trim() });
@@ -411,15 +440,19 @@ export default function GitPanel({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {requireTouchId && (
-              <span title="Touch ID fingerprint required on every commit" className="rounded border border-aether-400/40 bg-aether-700/15 px-1.5 py-0.5 font-mono text-[9px] text-aether-200">
-                👆 ID
+            {isHardwareKey ? (
+              <span title={`Hardware-gated biometric signing (${status.signing.keyProviderLabel})`} className="rounded border border-verdigris-400/50 bg-verdigris-500/15 px-1.5 py-0.5 font-mono text-[9px] text-verdigris-300">
+                🛡️ HW ID
               </span>
-            )}
+            ) : requireTouchId ? (
+              <span title="App-level Touch ID gate enabled (software SSH key)" className="rounded border border-aether-400/40 bg-aether-700/15 px-1.5 py-0.5 font-mono text-[9px] text-aether-200">
+                👆 App ID
+              </span>
+            ) : null}
             <button
               type="button"
               onClick={() => setTab('remote')}
-              title={status.signing?.sshReady ? `SSH commit signing active (${status.signing.keyPath})` : 'Click to enable SSH commit signing for GitHub Verified badges'}
+              title={status.signing?.sshReady ? `SSH commit signing active (${status.signing.keyProviderLabel})` : 'Click to enable SSH commit signing for GitHub Verified badges'}
               className={`rounded border px-1.5 py-0.5 font-mono text-[9px] ${
                 status.signing?.sshReady
                   ? 'border-verdigris-400/40 bg-verdigris-500/10 text-verdigris-300'
@@ -501,18 +534,29 @@ export default function GitPanel({
                 Auto-push to private remote{!status.remote ? ' (link remote first)' : ''}
               </span>
             </label>
-            <label className="flex items-center gap-2 text-[11px] text-parchment-200" title="Prompts strictly for a fresh macOS Touch ID fingerprint (no password shortcut) on every commit">
+            {!isHardwareKey && (
+              <label className="flex items-center gap-2 text-[11px] text-parchment-200" title="App-level macOS Touch ID check before committing with a software SSH key">
+                <input
+                  type="checkbox"
+                  className="accent-aura-500"
+                  checked={requireTouchId}
+                  onChange={(e) => onUpdateMeta?.({ requireTouchId: e.target.checked })}
+                />
+                <span>👆 Require App Touch ID gate (software key)</span>
+              </label>
+            )}
+            <label className="flex items-center gap-2 text-[11px] text-parchment-300" title="Attach an independent RFC 3161 cryptographic timestamp (FreeTSA/DigiCert) to each commit as a Git Note (refs/notes/rfc3161)">
               <input
                 type="checkbox"
                 className="accent-aura-500"
-                checked={requireTouchId}
-                onChange={(e) => onUpdateMeta?.({ requireTouchId: e.target.checked })}
+                checked={enableRfc3161}
+                onChange={(e) => onUpdateMeta?.({ enableRfc3161: e.target.checked })}
               />
-              <span>👆 Require Touch ID fingerprint every commit</span>
+              <span>⏱ RFC 3161 external timestamp (Git Note)</span>
             </label>
           </div>
 
-          {/* Non-invasive session telemetry preview */}
+          {/* Non-invasive session telemetry preview + server consistency */}
           <div className="space-y-1.5 rounded border border-void-600 bg-void-950/50 p-2">
             <label className="flex items-center gap-2 text-[11px] text-parchment-200">
               <input
@@ -521,14 +565,28 @@ export default function GitPanel({
                 checked={includeTelemetry}
                 onChange={(e) => onUpdateMeta?.({ includeTelemetry: e.target.checked })}
               />
-              Attach drafting telemetry trailers
+              Attach server-checked telemetry trailers
             </label>
+            {includeTelemetry && (
+              <label className="flex items-center gap-2 text-[10px] text-parchment-400" title="Refuse to commit if staged .md prose adds significantly more characters than typed/pasted/dropped in Docuwriter">
+                <input
+                  type="checkbox"
+                  className="accent-aura-500"
+                  checked={strictTelemetry}
+                  onChange={(e) => onUpdateMeta?.({ strictTelemetry: e.target.checked })}
+                />
+                Block commit if external edits cause diff mismatch
+              </label>
+            )}
             {includeTelemetry && telemetry && (
               <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-parchment-400">
                 <span title="Typing keystrokes since last commit">⌨ {(telemetry.keystrokes || 0).toLocaleString()}</span>
                 <span title="Backspace/Delete revisions">⌫ {(telemetry.backspaces || 0).toLocaleString()}</span>
                 <span title="Characters pasted from clipboard" className={(telemetry.pastedChars || 0) === 0 ? 'text-verdigris-300' : 'text-brass-300'}>
-                  📋 {(telemetry.pastedChars || 0).toLocaleString()} pasted
+                  📋 {(telemetry.pastedChars || 0).toLocaleString()}
+                </span>
+                <span title="Characters dragged & dropped into editor" className={(telemetry.droppedChars || 0) === 0 ? 'text-verdigris-300' : 'text-brass-300'}>
+                  ⤵ {(telemetry.droppedChars || 0).toLocaleString()}
                 </span>
                 <span title="Active drafting time (pauses when idle)">⏱ {activeMins}</span>
               </div>
@@ -644,7 +702,7 @@ export default function GitPanel({
                 disabled={Boolean(busy) || !canCommit}
                 onClick={() => handleCommit(false)}
               >
-                {requireTouchId ? '👆 Touch ID Commit' : status.signing?.sshReady ? '🔑 Signed Commit' : 'Commit'}
+                {isHardwareKey ? '🛡️ Hardware Signed Commit' : requireTouchId ? '👆 Touch ID Commit' : status.signing?.sshReady ? '🔑 Signed Commit' : 'Commit'}
               </button>
               {status.remote && (
                 <button
@@ -653,11 +711,11 @@ export default function GitPanel({
                   disabled={Boolean(busy) || !canCommit}
                   onClick={() => handleCommit(true)}
                 >
-                  {requireTouchId ? '👆 Commit & Push' : 'Commit & Push'}
+                  {isHardwareKey ? '🛡️ Sign & Push' : requireTouchId ? '👆 Commit & Push' : 'Commit & Push'}
                 </button>
               )}
             </div>
-            {requireTouchId && fallbackMode !== 'none' && canCommit && (
+            {!isHardwareKey && requireTouchId && fallbackMode !== 'none' && canCommit && (
               <button
                 type="button"
                 className="btn-ghost w-full justify-center py-0.5 font-mono text-[10px] text-parchment-400 hover:text-brass-200"
@@ -711,14 +769,33 @@ export default function GitPanel({
                         ) : c.signed ? (
                           <span className="rounded bg-aether-700/35 px-1 py-0.5 font-mono text-[9px] text-aether-200">🔑 Signed</span>
                         ) : null}
-                        {c.presence === 'touchid' && (
-                          <span className="rounded bg-aura-700/40 px-1 py-0.5 font-mono text-[9px] text-aura-100">👆 Touch ID</span>
+                        {c.presence === 'hardware-biometric' && (
+                          <span title="Hardware-gated biometric key signature (Secretive Secure Enclave or FIDO2)" className="rounded bg-verdigris-500/20 px-1 py-0.5 font-mono text-[9px] text-verdigris-300">🛡️ Hardware Touch ID</span>
+                        )}
+                        {c.presence === 'app-touchid' && (
+                          <span title="App-level Touch ID prompt with a software SSH key (not hardware-bound)" className="rounded bg-aether-700/25 px-1 py-0.5 font-mono text-[9px] text-aether-200">👆 App Touch ID</span>
                         )}
                         {c.presence === 'passcode' && (
                           <span className="rounded bg-brass-600/30 px-1 py-0.5 font-mono text-[9px] text-brass-200">🔐 Mac Passcode</span>
                         )}
                         {c.presence === 'backup-password' && (
                           <span className="rounded bg-brass-600/30 px-1 py-0.5 font-mono text-[9px] text-brass-200">🔐 Backup Pass</span>
+                        )}
+                        {c.rfc3161 ? (
+                          <span title={`RFC 3161 TSA (${c.rfc3161.tsaUrl}): ${c.rfc3161.genTime}`} className="rounded bg-aura-700/35 px-1 py-0.5 font-mono text-[9px] text-aura-100">⏱ RFC 3161</span>
+                        ) : (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => handleStampCommit(e, c.hash)}
+                            title="Attach an independent RFC 3161 external timestamp to this commit"
+                            className="rounded border border-void-500 px-1 py-0.5 font-mono text-[9px] text-parchment-400 hover:border-aether-400 hover:text-aether-200"
+                          >
+                            + ⏱ Stamp
+                          </span>
+                        )}
+                        {c.consistency === 'mismatch' && (
+                          <span title="Staged .md prose added significantly more characters than typed/pasted/dropped in Docuwriter" className="rounded bg-rust-700/60 px-1 py-0.5 font-mono text-[9px] text-ember-300">⚠ Diff Mismatch</span>
                         )}
                       </div>
                       <span className="font-mono text-[10px] text-parchment-400" title={fmtDate(c.date)}>{c.relativeDate}</span>
@@ -799,16 +876,27 @@ export default function GitPanel({
               <div className="font-mono text-[10px] uppercase tracking-widest text-aether-300">
                 🔑 SSH Commit Signing
               </div>
-              <span className={`font-mono text-[9px] ${status.signing?.sshReady ? 'text-verdigris-300' : 'text-parchment-400'}`}>
-                {status.signing?.sshReady ? 'ACTIVE' : 'OFF'}
+              <span className={`font-mono text-[9px] ${isHardwareKey ? 'text-verdigris-300' : status.signing?.sshReady ? 'text-brass-200' : 'text-parchment-400'}`}>
+                {isHardwareKey ? 'HARDWARE' : status.signing?.sshReady ? 'SOFTWARE' : 'OFF'}
               </span>
             </div>
+            {isHardwareKey ? (
+              <div className="rounded border border-verdigris-400/40 bg-verdigris-500/10 p-2 text-[11px] text-verdigris-300">
+                <strong>🛡️ Hardware-gated signing active ({status.signing.keyProviderLabel}).</strong> The biometric/hardware touch is cryptographically required to produce every signature — even outside Docuwriter.
+              </div>
+            ) : (
+              <div className="rounded border border-brass-500/35 bg-brass-600/10 p-2 text-[11px] leading-relaxed text-brass-200">
+                <strong>Gold standard:</strong> For cryptographically enforced Touch ID on every signature, install{' '}
+                <a href="https://github.com/maxgoedjen/secretive" target="_blank" rel="noreferrer" className="underline text-aether-300">Secretive</a>{' '}
+                (<code className="text-[10px]">brew install --cask secretive</code>) and select a Touch-ID-locked Secure Enclave key below (or a FIDO2 <code className="text-[10px]">sk-ssh</code> key). Software keys in <code className="text-[10px]">~/.ssh/</code> only prove Mac-account signing + app-level checks.
+              </div>
+            )}
             <p className="text-[11px] leading-relaxed text-parchment-400">
-              Signs every commit for GitHub&apos;s green <strong className="text-verdigris-300">Verified</strong> badge. Your <strong className="text-parchment-200">private key stays strictly in ~/.ssh/</strong> — never copied into any repo, config, or .env.
+              Private keys stay strictly in Secure Enclave or <code className="text-aether-300">~/.ssh/</code>. Enabling signing also writes <code className="text-aether-300">./allowed_signers</code> into this manuscript repo so auditors can verify signatures immediately.
             </p>
 
             <div>
-              <label className="label">Local Public Key (.pub in ~/.ssh/)</label>
+              <label className="label">Local Public Key (.pub — Secure Enclave or ~/.ssh/)</label>
               <select
                 className="input py-1 font-mono text-[11px]"
                 value={selectedKey}
@@ -817,20 +905,32 @@ export default function GitPanel({
                 <option value="">— Select an SSH public key —</option>
                 {sshKeys.map((k) => (
                   <option key={k.pubPath} value={k.pubPath} disabled={!k.hasPrivate}>
-                    {k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
+                    {k.hardwareBacked ? '🛡️ ' : ''}{k.name} ({k.type}){!k.hasPrivate ? ' [no private key]' : ''}
                   </option>
                 ))}
               </select>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              <button type="button" className="btn btn-sm flex-1" disabled={Boolean(busy)} onClick={handleGenerateKey}>
-                ＋ Generate Signing Key
+              <button type="button" className="btn btn-sm flex-1" disabled={Boolean(busy)} onClick={() => setKeygenOpen((v) => !v)}>
+                ＋ New Software Key
               </button>
               {selectedKey && (
                 <button type="button" className="btn btn-sm" onClick={copySelectedPubKey}>Copy .pub</button>
               )}
             </div>
+
+            {keygenOpen && (
+              <form onSubmit={handleGenerateKey} className="space-y-1.5 rounded border border-void-500 bg-void-900/90 p-2">
+                <div className="font-mono text-[10px] text-brass-300">Passphrase-Protected Ed25519 Key (min 8 chars)</div>
+                <input type="password" required className="input py-1 text-xs" placeholder="Key passphrase (8+ chars)" value={keygenPw} onChange={(e) => setKeygenPw(e.target.value)} />
+                <input type="password" required className="input py-1 text-xs" placeholder="Confirm passphrase" value={keygenPw2} onChange={(e) => setKeygenPw2(e.target.value)} />
+                <div className="flex justify-end gap-1">
+                  <button type="button" className="btn btn-sm" onClick={() => setKeygenOpen(false)}>Cancel</button>
+                  <button type="submit" className="btn-primary btn-sm" disabled={Boolean(busy)}>Generate</button>
+                </div>
+              </form>
+            )}
 
             <label className="flex items-center gap-2 text-[11px] text-parchment-300">
               <input
@@ -857,6 +957,12 @@ export default function GitPanel({
                 </button>
               )}
             </div>
+
+            {status.signing?.repoAllowedSignersExists && (
+              <div className="font-mono text-[10px] text-verdigris-300">
+                ✓ ./allowed_signers present in repo for publisher verification
+              </div>
+            )}
 
             {selectedKey && status.gh?.authenticated && (
               <button

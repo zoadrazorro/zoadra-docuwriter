@@ -62,6 +62,8 @@ const EMPTY_TELEMETRY = {
   backspaces: 0,
   pastedChars: 0,
   pasteEvents: 0,
+  droppedChars: 0,
+  dropEvents: 0,
   activeSeconds: 0,
   lastActivityAt: 0,
 };
@@ -154,6 +156,8 @@ export default function WriteStudio() {
         backspaces: cur.backspaces + (ev.type === 'backspace' ? 1 : 0),
         pastedChars: cur.pastedChars + (ev.type === 'paste' ? (ev.chars || 0) : 0),
         pasteEvents: cur.pasteEvents + (ev.type === 'paste' ? 1 : 0),
+        droppedChars: cur.droppedChars + (ev.type === 'drop' ? (ev.chars || 0) : 0),
+        dropEvents: cur.dropEvents + (ev.type === 'drop' ? 1 : 0),
       };
       try { localStorage.setItem(`zdoc.telemetry.${project}`, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
@@ -826,13 +830,16 @@ export default function WriteStudio() {
                     </span>
                   )}
                   {gitStatus?.signing?.sshReady && (
-                    <span className="rounded bg-verdigris-500/15 px-1.5 py-0.5 text-verdigris-300" title="Commits are signed with your local SSH key">
-                      🔑 SSH Signed
+                    <span
+                      className={`rounded px-1.5 py-0.5 ${gitStatus.signing.hardwareBacked ? 'bg-verdigris-500/20 text-verdigris-300' : 'bg-brass-600/20 text-brass-200'}`}
+                      title={gitStatus.signing.hardwareBacked ? `Hardware-gated signing: ${gitStatus.signing.keyProviderLabel}` : 'Software SSH key signing'}
+                    >
+                      {gitStatus.signing.hardwareBacked ? '🛡️ Hardware Key' : '🔑 Software Key'}
                     </span>
                   )}
-                  {meta?.requireTouchId && (
-                    <span className="rounded bg-aether-700/20 px-1.5 py-0.5 text-aether-200" title="Fresh Touch ID fingerprint required on every commit">
-                      👆 Touch ID
+                  {meta?.requireTouchId && !gitStatus?.signing?.hardwareBacked && (
+                    <span className="rounded bg-aether-700/20 px-1.5 py-0.5 text-aether-200" title="App-level Touch ID prompt enabled before commits">
+                      👆 App Touch ID
                     </span>
                   )}
                 </div>
