@@ -170,8 +170,25 @@ export async function registerGithubSigningKey(pubPath, title = 'Zoadra Docuwrit
   const gh = await checkGhStatus(os.homedir());
   if (!gh.available) throw httpError(400, 'GitHub CLI (gh) not found. Copy the public key into GitHub Settings → SSH and GPG keys → Signing Key.');
   if (!gh.authenticated) throw httpError(400, 'GitHub CLI not signed in. Run "gh auth login" or add the public key manually in GitHub Settings.');
-  const r = await runCmd('gh', ['ssh-key', 'add', resolved, '--type', 'signing', '--title', String(title).slice(0, 80)], os.homedir(), 20000);
-  return { ok: true, output: (r.stdout + '\n' + r.stderr).trim() };
+  try {
+    const r = await runCmd('gh', ['ssh-key', 'add', resolved, '--type', 'signing', '--title', String(title).slice(0, 80)], os.homedir(), 20000);
+    return { ok: true, output: (r.stdout + '\n' + r.stderr).trim() };
+  } catch (e) {
+    const msg = String(e.message || '');
+    if (msg.includes('admin:ssh_signing_key') || msg.includes('404')) {
+      throw httpError(400, 'GitHub CLI needs the signing-key scope: run "gh auth refresh -h github.com -s admin:ssh_signing_key", OR click "Copy .pub" and paste it in GitHub → Settings → SSH and GPG keys → New SSH key (Key type: Signing Key).');
+    }
+    throw httpError(400, msg);
+  }
+}
+
+async function ensureMacKeychainLoaded(dir) {
+  if (process.platform !== 'darwin') return;
+  try {
+    await runCmd('ssh-add', ['--apple-load-keychain'], dir, 5000);
+  } catch {
+    // Best-effort: ignore if no keychain keys or no ssh-agent.
+  }
 }
 
 export async function getRepoSigningStatus(dir) {
@@ -262,6 +279,7 @@ export async function initRepo(dir, {
     hasHead = false;
   }
   if (!hasHead) {
+    if (sshSigningEnabled && sshSigningKey) await ensureMacKeychainLoaded(dir);
     const id = await getGitIdentity(dir);
     const args = [];
     if (!id.name) args.push('-c', 'user.name=Author');
@@ -487,6 +505,7 @@ export async function commitChanges(dir, {
   const prefix = [];
   if (authorName) prefix.push('-c', `user.name=${authorName}`);
   if (authorEmail) prefix.push('-c', `user.email=${authorEmail}`);
+  if (st.signing?.sshReady) await ensureMacKeychainLoaded(dir);
   try {
     await git(dir, [...prefix, 'commit', '-m', msg]);
   } catch (e) {
