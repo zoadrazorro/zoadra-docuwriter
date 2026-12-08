@@ -79,9 +79,9 @@ class _Parser(HTMLParser):
                 self.blocks.append(self.cur)
             self.cur = None
 
-    def _start(self, kind, align=None):
+    def _start(self, kind, align=None, indent=False):
         self._flush()
-        b = Block(type=kind, runs=[], align=align, quote=self.quote)
+        b = Block(type=kind, runs=[], align=align, quote=self.quote, indent=bool(indent))
         if kind == "li" and self.lists:
             lst = self.lists[-1]
             lst["n"] += 1
@@ -133,16 +133,17 @@ class _Parser(HTMLParser):
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._start("h" + str(min(int(tag[1]), 3)), self._align(attrs))
         elif tag == "p":
+            is_ind = ("data-indent" in attrs and attrs.get("data-indent") != "false")
             # a <p> directly inside <li> continues the list item
             if self.cur is not None and self.cur["type"] == "li" and not self.cur["runs"]:
                 self.cur["align"] = self._align(attrs)
             elif self.cur is not None and self.cur["type"] == "li":
                 self._flush()
-                self._start("p", self._align(attrs))
+                self._start("p", self._align(attrs), indent=is_ind)
                 self.cur["level"] = len(self.lists)
                 self.cur["cont"] = True
             else:
-                self._start("p", self._align(attrs))
+                self._start("p", self._align(attrs), indent=is_ind)
         elif tag == "hr":
             self._flush()
             self.blocks.append(Block(type="hr", runs=[]))
@@ -265,7 +266,8 @@ def to_txt(doc, blocks):
         elif t == "image":
             out += [f"[Image: {text}]", ""]
         else:
-            out += [q + text.replace("\n", "\n" + q), ""]
+            lead_ind = "    " if (b.get("indent") and not b.get("quote")) else ""
+            out += [q + lead_ind + text.replace("\n", "\n" + q), ""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -445,7 +447,8 @@ def to_rtf(doc, blocks, st):
         elif t == "image":
             out.append(f"\\pard\\qc{{\\i [Image: {rtf_escape(plain(b['runs']))}]}}\\par")
         else:
-            out.append(f"\\pard{al}\\sl{ls}\\slmult1\\li{q}\\ri{q}\\sa{int(st['fontSize'] * 10)} {rtf_runs(b['runs'], size)}\\par")
+            fi = "\\fi720" if (b.get("indent") and not q) else ""
+            out.append(f"\\pard{al}\\sl{ls}\\slmult1\\li{q}\\ri{q}{fi}\\sa{int(st['fontSize'] * 10)} {rtf_runs(b['runs'], size)}\\par")
     out.append("}")
     return "\n".join(out)
 
@@ -542,7 +545,12 @@ def to_docx(doc, blocks, st, path):
                         f'<w:tblGrid>{grid}</w:tblGrid>{"".join(rows_xml)}</w:tbl>')
             body.append("<w:p/>")
         else:
-            ind = f'<w:ind w:left="{q * 720}" w:right="{q * 720}"/>' if q else None
+            if q:
+                ind = f'<w:ind w:left="{q * 720}" w:right="{q * 720}"/>'
+            elif b.get("indent"):
+                ind = '<w:ind w:firstLine="720"/>'
+            else:
+                ind = None
             body.append(docx_para(docx_runs(b["runs"], font), "Quote" if q else None, b.get("align"), ind))
     w, h = (11906, 16838) if st["pageSize"] == "a4" else (12240, 15840)
     footer_ref = '<w:footerReference w:type="default" r:id="rIdFooter"/>' if st.get("pageNumbers") else ""
@@ -990,9 +998,9 @@ def to_odt(doc, blocks, st, path):
 
     para_styles = {}
 
-    def pstyle(align=None, quote=0, pagebreak=False, parent="Body"):
-        key = (align or "", quote, pagebreak, parent)
-        if key[:3] == ("", 0, False):
+    def pstyle(align=None, quote=0, pagebreak=False, parent="Body", indent=False):
+        key = (align or "", quote, pagebreak, parent, bool(indent))
+        if key[:3] == ("", 0, False) and not indent:
             return parent
         if key not in para_styles:
             props = []
@@ -1000,6 +1008,8 @@ def to_odt(doc, blocks, st, path):
                 props.append(f'fo:text-align="{ {"left": "start", "right": "end"}.get(align, align) }"')
             if quote:
                 props.append(f'fo:margin-left="{quote * 0.5}in" fo:margin-right="{quote * 0.5}in"')
+            elif indent:
+                props.append('fo:text-indent="0.5in"')
             if pagebreak:
                 props.append('fo:break-before="page"')
             para_styles[key] = (f"P{len(para_styles) + 1}", " ".join(props), parent)
@@ -1063,7 +1073,7 @@ def to_odt(doc, blocks, st, path):
                 rows.append("<table:table-row>" + "".join(cells) + "</table:table-row>")
             body.append(f'<table:table table:name="{tid}"><table:table-column table:number-columns-repeated="{width}"/>{"".join(rows)}</table:table>')
         else:
-            name = pstyle(b.get("align"), b.get("quote", 0), brk)
+            name = pstyle(b.get("align"), b.get("quote", 0), brk, indent=bool(b.get("indent")))
             body.append(f'<text:p text:style-name="{name}">{runs_xml(b["runs"])}</text:p>')
     close_lists(0)
 
@@ -1187,7 +1197,7 @@ class PDF:
     def line(self, x1, y1, x2, y2, w=0.6, gray=0.0):
         self.ops.append(b"%.2f G %.2f w %.2f %.2f m %.2f %.2f l S 0 G" % (gray, w, x1, y1, x2, y2))
 
-    def paragraph(self, runs, size, left=0.0, right=0.0, align=None, lead=1.0, first_prefix=None, space_after=None):
+    def paragraph(self, runs, size, left=0.0, right=0.0, align=None, lead=1.0, first_prefix=None, space_after=None, first_indent=0.0):
         """Wrap styled runs into lines and draw them."""
         maxw = self.W - 2 * self.M - left - right
         words = []  # (text, run, is_space)
@@ -1210,7 +1220,8 @@ class PDF:
             ww = self.width(" " if sp else text, self.font_for(r), sz)
             if sp and not cur:
                 continue
-            if not sp and curw + ww > maxw and cur:
+            line_maxw = maxw - (first_indent if not lines and align not in ("center", "right") else 0.0)
+            if not sp and curw + ww > line_maxw and cur:
                 while cur and cur[-1][2]:
                     curw -= cur[-1][3]
                     cur.pop()
@@ -1226,7 +1237,9 @@ class PDF:
             self.ensure(lh)
             self.y -= lh
             total = sum(p[3] for p in ln)
-            x0 = self.M + left
+            line_indent = first_indent if li == 0 and align not in ("center", "right") else 0.0
+            line_maxw = maxw - line_indent
+            x0 = self.M + left + line_indent
             gap_extra = 0.0
             if align == "center":
                 x0 += (maxw - total) / 2
@@ -1235,7 +1248,7 @@ class PDF:
             elif align == "justify" and not last:
                 spaces = sum(1 for p in ln if p[2])
                 if spaces:
-                    gap_extra = (maxw - total) / spaces
+                    gap_extra = (line_maxw - total) / spaces
             if li == 0 and first_prefix:
                 self.text(self.M + left - 16, self.y, first_prefix, self.fonts[(False, False)], size)
             x = x0
@@ -1298,7 +1311,7 @@ class PDF:
                     if len(self.pages) == page:
                         self.line(self.M + q - 10, top - 2, self.M + q - 10, self.y + size * 0.4, 1.2, 0.55)
                 else:
-                    self.paragraph(b["runs"], size, align=b.get("align") or "left", lead=lead)
+                    self.paragraph(b["runs"], size, align=b.get("align") or "left", lead=lead, first_indent=36.0 if b.get("indent") else 0.0)
 
     def table(self, rows, size):
         width = max(len(r) for r in rows)

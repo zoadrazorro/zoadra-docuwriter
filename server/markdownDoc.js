@@ -5,6 +5,8 @@ import { Marked } from 'marked';
 
 const FM_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 const PAGE_BREAK_MARKER = '<!-- pagebreak -->';
+const INDENT_MARKER = '<!-- indent -->';
+const INDENT_SENTINEL = 'ZDOCPARAGRAPHINDENTTOKEN';
 
 const decodeEntities = (s) =>
   String(s || '')
@@ -21,6 +23,7 @@ const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&qu
 export function htmlToText(html) {
   return decodeEntities(
     String(html || '')
+      .replace(/<!--\s*(?:indent|pagebreak)\s*-->/gi, '')
       .replace(/<\/(p|h[1-6]|li|blockquote|tr|div)>/gi, '\n')
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<[^>]+>/g, ''),
@@ -235,7 +238,8 @@ function renderBlocks(nodes) {
       }
       case 'p': {
         const t = renderInline(n.children).replace(/[ \t]+\n/g, '  \n').trim();
-        if (t) blocks.push(t);
+        const isIndented = 'data-indent' in n.attrs && n.attrs['data-indent'] !== 'false';
+        if (t) blocks.push(isIndented ? `${INDENT_MARKER}${t}` : t);
         break;
       }
       case 'blockquote': {
@@ -300,8 +304,13 @@ const markedInstance = new Marked({ gfm: true, breaks: false });
 export function markdownToHtml(md) {
   const src = stripWikiFormatting(String(md || '').replace(/\r\n/g, '\n'));
   if (!src.trim()) return '';
-  const pre = src.replace(/^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$/gm, '<div data-page-break="true" class="page-break"></div>');
-  return String(markedInstance.parse(pre)).trim();
+  const pre = src
+    .replace(/^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$/gm, '<div data-page-break="true" class="page-break"></div>')
+    .replace(/^[ \t]*<!--\s*indent\s*-->[ \t]*(.+)$/gm, `${INDENT_SENTINEL} $1`);
+  return String(markedInstance.parse(pre))
+    .replace(new RegExp(`<p>${INDENT_SENTINEL}\\s*`, 'g'), '<p data-indent="true">')
+    .replace(new RegExp(`${INDENT_SENTINEL}\\s*`, 'g'), '')
+    .trim();
 }
 
 // ---------- Frontmatter + Markdown document file ----------

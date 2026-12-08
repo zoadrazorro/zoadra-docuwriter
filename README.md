@@ -130,8 +130,8 @@ Standard exports to `.docx`, `.pdf`, `.odt`, `.rtf`, `.md`, and `.txt` are also 
 
 Download the pre-packaged **Zoadra Docuwriter.app** desktop wrapper (Electron + embedded server + precompiled universal Touch ID binary — **no Node.js or Xcode Command Line Tools required**) from the **[GitHub Releases page](https://github.com/zoadrazorro/zoadra-docuwriter/releases/latest)**:
 
-- **Apple Silicon Macs (M1 / M2 / M3 / M4):** `Zoadra-Docuwriter-1.0.0-arm64.dmg`
-- **Intel Macs (Touch Bar / Touch ID):** `Zoadra-Docuwriter-1.0.0-x64.dmg`
+- **Apple Silicon Macs (M1 / M2 / M3 / M4):** `Zoadra-Docuwriter-1.0.1-arm64.dmg`
+- **Intel Macs (Touch Bar / Touch ID):** `Zoadra-Docuwriter-1.0.1-x64.dmg`
 
 1. Open the `.dmg` and drag **Zoadra Docuwriter.app** into **Applications**.
 2. **First launch (unsigned open-source build):** Because this open-source app is not signed with a paid Apple Developer ID notarization certificate, macOS Gatekeeper may block the first launch. Either **Right-click → Open** on `Zoadra Docuwriter.app`, or clear the download quarantine flag once in Terminal:

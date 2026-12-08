@@ -17,7 +17,7 @@ import FontFamily from '@tiptap/extension-font-family';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import Color from '@tiptap/extension-color';
-import { PageBreak, FontSize } from './extensions.js';
+import { ParagraphIndent, PageBreak, FontSize } from './extensions.js';
 import { useApp } from '../store.jsx';
 
 const FONTS = [
@@ -88,6 +88,7 @@ function Toolbar({ editor, mode, wikiConnected, onWikiLookup }) {
       <Btn title="Highlight" active={editor.isActive('highlight')} on={() => c().toggleHighlight().run()}>▮</Btn>
       <Btn title="Clear formatting" on={() => c().unsetAllMarks().clearNodes().run()}>⌫</Btn>
       <Sep />
+      <Btn title="Indent paragraph (Tab / Shift+Tab)" active={editor.isActive('paragraph', { indent: true })} on={() => c().toggleParagraphIndent().run()}>⇥</Btn>
       <Btn title="Bulleted list" active={editor.isActive('bulletList')} on={() => c().toggleBulletList().run()}>•</Btn>
       <Btn title="Numbered list" active={editor.isActive('orderedList')} on={() => c().toggleOrderedList().run()}>1.</Btn>
       <Sep />
@@ -141,11 +142,18 @@ const DocEditor = forwardRef(function DocEditor({ docKey, html, mode, settings, 
       CharacterCount,
       Table.configure({ resizable: false }), TableRow, TableHeader, TableCell,
       Image.configure({ inline: false }),
-      PageBreak,
+      ParagraphIndent, PageBreak,
     ],
     content: html || '',
     editorProps: {
       attributes: { class: 'write-surface', spellcheck: 'true' },
+      handleKeyDown: (_view, event) => {
+        // Prevent Electron/Chromium focus traversal when pressing Tab inside the editor.
+        if (event.key === 'Tab') {
+          event.preventDefault();
+        }
+        return false;
+      },
       handleDOMEvents: {
         // Non-invasive numeric counters only (never logs or stores key content).
         keydown: (_view, event) => {

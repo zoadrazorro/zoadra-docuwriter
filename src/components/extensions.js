@@ -1,6 +1,74 @@
-// Custom TipTap extensions: manuscript page breaks and font sizes.
+// Custom TipTap extensions: paragraph indent (Tab / Shift-Tab), page breaks, and font sizes.
 // Zero wiki-specific markup is stored in manuscript documents.
 import { Node, Extension, mergeAttributes } from '@tiptap/core';
+
+export const ParagraphIndent = Extension.create({
+  name: 'paragraphIndent',
+  addOptions() {
+    return { types: ['paragraph'] };
+  },
+  addGlobalAttributes() {
+    return [{
+      types: this.options.types,
+      attributes: {
+        indent: {
+          default: false,
+          keepOnSplit: false,
+          parseHTML: (el) => el.hasAttribute('data-indent') && el.getAttribute('data-indent') !== 'false',
+          renderHTML: (attrs) => (attrs.indent ? { 'data-indent': 'true' } : {}),
+        },
+      },
+    }];
+  },
+  addCommands() {
+    return {
+      indentParagraph: () => ({ commands }) => commands.updateAttributes('paragraph', { indent: true }),
+      outdentParagraph: () => ({ commands }) => commands.updateAttributes('paragraph', { indent: false }),
+      toggleParagraphIndent: () => ({ editor, commands }) => {
+        const cur = Boolean(editor.getAttributes('paragraph')?.indent);
+        return commands.updateAttributes('paragraph', { indent: !cur });
+      },
+    };
+  },
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => {
+        if (this.editor.isActive('table')) {
+          this.editor.commands.goToNextCell();
+          return true;
+        }
+        if (this.editor.isActive('listItem')) {
+          this.editor.commands.sinkListItem('listItem');
+          return true;
+        }
+        this.editor.commands.indentParagraph();
+        return true;
+      },
+      'Shift-Tab': () => {
+        if (this.editor.isActive('table')) {
+          this.editor.commands.goToPreviousCell();
+          return true;
+        }
+        if (this.editor.isActive('listItem')) {
+          this.editor.commands.liftListItem('listItem');
+          return true;
+        }
+        this.editor.commands.outdentParagraph();
+        return true;
+      },
+      Backspace: () => {
+        const { state } = this.editor;
+        const { selection } = state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.parentOffset === 0 && $from.parent.type.name === 'paragraph' && $from.parent.attrs.indent) {
+          return this.editor.commands.outdentParagraph();
+        }
+        return false;
+      },
+    };
+  },
+});
 
 export const PageBreak = Node.create({
   name: 'pageBreak',

@@ -147,6 +147,7 @@
 .write-rich { background: radial-gradient(900px 500px at 50% -10%, rgba(107,59,224,.12), transparent 60%); }
 .write-rich .rich-lane { max-width: 46rem; margin: 0 auto; padding: 2.2rem 1.4rem 28vh; }
 .write-rich .write-surface { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 21px; line-height: 1.72; color: #e9e1cc; caret-color: #7fe7ff; }
+.write-rich .write-surface p[data-indent="true"] { text-indent: 2.4em; }
 .write-rich .write-surface h1 { font-family: Cinzel, serif; font-size: 1.85em; color: #f3e2b3; margin: .6em 0 .5em; letter-spacing: .04em; text-align: center; }
 .write-rich .write-surface h2 { font-family: Cinzel, serif; font-size: 1.3em; color: #e6c77a; margin: 1.2em 0 .4em; }
 .write-rich .write-surface h3 { font-family: Cinzel, serif; font-size: 1.05em; color: #ddc8ff; margin: 1em 0 .3em; letter-spacing: .06em; }
