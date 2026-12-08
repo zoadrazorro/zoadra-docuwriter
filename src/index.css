@@ -1,0 +1,174 @@
+@import '@fontsource/cinzel/400.css';
+@import '@fontsource/cinzel/600.css';
+@import '@fontsource/cinzel/700.css';
+@import '@fontsource/cormorant-garamond/400.css';
+@import '@fontsource/cormorant-garamond/500.css';
+@import '@fontsource/cormorant-garamond/600.css';
+@import '@fontsource/cormorant-garamond/500-italic.css';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/600.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { color-scheme: dark; overflow-x: clip; }
+  body {
+    @apply bg-void-950 text-parchment-200 font-sans antialiased min-h-screen;
+    overflow-x: clip;
+    background-image:
+      radial-gradient(1100px 550px at 15% -10%, rgba(107, 59, 224, .18), transparent 60%),
+      radial-gradient(850px 480px at 100% 10%, rgba(20, 180, 217, .11), transparent 60%),
+      radial-gradient(750px 550px at 50% 120%, rgba(156, 74, 40, .13), transparent 60%);
+  }
+  ::selection { background: rgba(138, 85, 247, .45); color: #fff; }
+  * { scrollbar-width: thin; scrollbar-color: #3f497a transparent; }
+  a { @apply transition-colors; }
+}
+
+.starfield {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    radial-gradient(1px 1px at 24px 36px, #fff, transparent),
+    radial-gradient(1px 1px at 160px 80px, #cfe9ff, transparent),
+    radial-gradient(1.3px 1.3px at 95px 180px, #fff6d8, transparent),
+    radial-gradient(1px 1px at 260px 140px, #fff, transparent),
+    radial-gradient(1px 1px at 340px 240px, #d9c8ff, transparent);
+  background-size: 420px 320px;
+  opacity: .35;
+}
+
+@layer components {
+  .panel {
+    @apply relative rounded-lg border border-brass-500/20 bg-void-900/85 shadow-panel backdrop-blur-sm;
+  }
+  .panel-grunge {
+    background-image:
+      linear-gradient(180deg, rgba(255,255,255,.025), transparent 40%),
+      repeating-linear-gradient(135deg, rgba(156,74,40,.04) 0 2px, transparent 2px 9px);
+  }
+  .hud { @apply relative; }
+  .hud::before, .hud::after {
+    content: ''; position: absolute; width: 12px; height: 12px; pointer-events: none;
+    border-color: theme('colors.aether.400'); opacity: .65;
+  }
+  .hud::before { top: -1px; left: -1px; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 6px; }
+  .hud::after { bottom: -1px; right: -1px; border-bottom-width: 2px; border-right-width: 2px; border-bottom-right-radius: 6px; }
+
+  .hud-title {
+    @apply flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.22em] text-aether-400/85;
+  }
+  .hud-title::after { content: ''; @apply h-px flex-1 bg-gradient-to-r from-aether-400/40 to-transparent; }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-void-500 bg-void-800/80 px-3 py-1.5
+           text-sm text-parchment-200 transition hover:border-aether-400/60 hover:text-aether-200 hover:shadow-aether
+           disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:shadow-none;
+  }
+  .btn-primary {
+    @apply btn border-aura-500/70 bg-gradient-to-b from-aura-600/50 to-aura-800/60 text-aura-100 hover:border-aura-300 hover:text-white hover:shadow-aura;
+  }
+  .btn-brass {
+    @apply btn border-brass-500/60 bg-gradient-to-b from-brass-600/30 to-brass-700/30 text-brass-200 hover:border-brass-300 hover:text-brass-100 hover:shadow-brass;
+  }
+  .btn-green {
+    @apply btn border-verdigris-400/60 bg-gradient-to-b from-verdigris-500/30 to-verdigris-500/15 text-verdigris-300 hover:border-verdigris-300 hover:text-white;
+  }
+  .btn-danger { @apply btn border-ember-500/50 text-ember-300 hover:border-ember-400 hover:shadow-none; }
+  .btn-ghost { @apply inline-flex items-center gap-1.5 rounded px-2 py-1 text-sm text-parchment-300 hover:bg-void-700/60 hover:text-aether-200; }
+  .btn-sm { @apply px-2 py-1 text-xs; }
+
+  .input {
+    @apply w-full rounded-md border border-void-500 bg-void-950/75 px-3 py-1.5 text-sm text-parchment-100 placeholder-parchment-400/50
+           outline-none transition focus:border-aether-400/70 focus:shadow-aether;
+  }
+  .label { @apply mb-1 block font-mono text-[10px] uppercase tracking-[0.2em] text-brass-400/85; }
+  .card { @apply panel panel-grunge block p-4 transition hover:-translate-y-0.5 hover:border-aura-400/40 hover:shadow-aura; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full border border-aura-500/40 bg-aura-800/30 px-2 py-0.5 font-mono text-[11px] text-aura-200; }
+  .chip-brass { @apply chip border-brass-500/40 bg-brass-700/20 text-brass-200; }
+
+  /* Inline reference wiki reader */
+  .article { @apply prose prose-archive max-w-none font-serif text-[16px] leading-relaxed; overflow-wrap: break-word; }
+  .article h2 { @apply mt-5 border-b border-brass-500/25 pb-1 font-display text-[1.15em] text-brass-200; }
+  .article h3 { @apply font-display text-[1.02em] text-aura-200; }
+  .article a { @apply no-underline; }
+  .article .table-wrap { @apply my-3 max-w-full overflow-x-auto rounded border border-brass-500/20 bg-void-950/50; }
+  .article .table-wrap table { @apply m-0 w-full font-sans text-xs; }
+  .article .table-wrap th, .article .table-wrap td { @apply px-2 py-1 align-top; }
+  .wikilink { @apply text-aether-300 hover:text-aether-100 hover:underline; }
+  .redlink { @apply text-ember-400 hover:text-ember-300 hover:underline; }
+  .callout { @apply my-3 rounded border-l-4 border-aura-400 bg-void-800/70 px-3 py-2 font-sans text-xs not-italic; }
+  .callout-title { @apply mb-1 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-aura-200; }
+  .callout-note, .callout-info { @apply border-aether-400; }
+  .callout-note .callout-title, .callout-info .callout-title { @apply text-aether-300; }
+  .callout-warning, .callout-danger { @apply border-ember-400 bg-rust-700/20; }
+  .callout-warning .callout-title, .callout-danger .callout-title { @apply text-ember-300; }
+
+  .infobox { @apply panel mb-3 w-full overflow-hidden font-sans text-xs; }
+  .infobox th { @apply w-[38%] py-1 pl-2.5 pr-1.5 text-left align-top font-mono text-[9px] font-normal uppercase tracking-wider text-brass-400; }
+  .infobox td { @apply py-1 pr-2.5 align-top text-parchment-100; overflow-wrap: anywhere; }
+  .infobox tr + tr { @apply border-t border-void-600/70; }
+}
+
+@keyframes fadeIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* ---------- Writing Surface ---------- */
+.write-surface { outline: none; min-height: 60vh; }
+.write-surface .is-editor-empty:first-child::before {
+  content: attr(data-placeholder); float: left; height: 0; pointer-events: none; opacity: .45; font-style: italic;
+}
+.write-surface p { margin: 0 0 .85em; }
+.write-surface ul { list-style: disc; padding-left: 1.6em; margin: 0 0 .85em; }
+.write-surface ol { list-style: decimal; padding-left: 1.6em; margin: 0 0 .85em; }
+.write-surface li > p { margin: 0 0 .25em; }
+.write-surface img { max-width: 100%; margin: 1em auto; display: block; }
+.write-surface table { border-collapse: collapse; width: 100%; margin: 1em 0; table-layout: fixed; }
+.write-surface td, .write-surface th { border: 1px solid rgba(128,128,128,.5); padding: .3em .5em; vertical-align: top; }
+.write-surface th { font-weight: 700; }
+.write-surface .selectedCell { background: rgba(138,85,247,.18); }
+.write-surface hr { border: 0; text-align: center; margin: 1.6em 0; height: 1.2em; }
+.write-surface hr::after { content: '⁂'; opacity: .6; letter-spacing: .4em; }
+.write-surface .page-break { position: relative; margin: 2em 0; border-top: 2px dashed rgba(128,128,128,.55); height: 0; }
+.write-surface .page-break::after {
+  content: 'page break'; position: absolute; left: 50%; top: -.75em; transform: translateX(-50%);
+  padding: 0 .6em; font: 10px 'JetBrains Mono', monospace; letter-spacing: .2em; text-transform: uppercase; opacity: .7;
+}
+.write-surface mark { background: rgba(230,199,122,.45); color: inherit; border-radius: 2px; padding: 0 .1em; }
+.write-surface sup, .write-surface sub { font-size: .7em; }
+
+/* Rich Mode */
+.write-rich { background: radial-gradient(900px 500px at 50% -10%, rgba(107,59,224,.12), transparent 60%); }
+.write-rich .rich-lane { max-width: 46rem; margin: 0 auto; padding: 2.2rem 1.4rem 28vh; }
+.write-rich .write-surface { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 21px; line-height: 1.72; color: #e9e1cc; caret-color: #7fe7ff; }
+.write-rich .write-surface h1 { font-family: Cinzel, serif; font-size: 1.85em; color: #f3e2b3; margin: .6em 0 .5em; letter-spacing: .04em; text-align: center; }
+.write-rich .write-surface h2 { font-family: Cinzel, serif; font-size: 1.3em; color: #e6c77a; margin: 1.2em 0 .4em; }
+.write-rich .write-surface h3 { font-family: Cinzel, serif; font-size: 1.05em; color: #ddc8ff; margin: 1em 0 .3em; letter-spacing: .06em; }
+.write-rich .write-surface blockquote { border-left: 3px solid #8a55f7; padding: .2em 0 .2em 1em; margin: 1em 0; font-style: italic; color: #f1ead7; }
+.write-rich .write-surface a.wl { color: #7fe7ff; text-decoration: underline dotted rgba(127,231,255,.55); text-underline-offset: 4px; cursor: pointer; }
+.write-rich .write-surface a.wl:hover { color: #d8f8ff; background: rgba(63,212,245,.08); }
+.write-rich .write-surface code { font-family: 'JetBrains Mono', monospace; font-size: .8em; background: #11152b; padding: .1em .3em; border-radius: 3px; }
+
+/* Document Mode (manuscript paper preview) */
+.write-doc { background: #262b40; background-image: radial-gradient(rgba(255,255,255,.04) 1px, transparent 1px); background-size: 18px 18px; padding: 2rem 1rem 6rem; }
+.write-doc .doc-page {
+  width: var(--page-w, 8.5in); max-width: 100%; min-height: var(--page-h, 11in); margin: 0 auto; padding: 1in;
+  background: #fffefa; color: #1b1b1b; box-shadow: 0 2px 0 #d9d5c7, 0 18px 50px -12px rgba(0,0,0,.65);
+}
+.write-doc .write-surface { font-family: var(--doc-font); font-size: var(--doc-size, 12pt); line-height: var(--doc-line, 2); caret-color: #6b3be0; }
+.write-doc .write-surface p { text-indent: 0.5in; margin: 0; text-align: left; }
+.write-doc .write-surface h1 { font-size: 1em; font-weight: 400; text-align: center; text-transform: uppercase; margin: 2em 0 1.5em; text-indent: 0; }
+.write-doc .write-surface h2 { font-size: 1em; font-weight: 700; text-align: center; margin: 1.2em 0 .8em; text-indent: 0; }
+.write-doc .write-surface h3 { font-size: 1em; font-weight: 400; font-style: italic; text-align: center; margin: 1em 0 .5em; text-indent: 0; }
+.write-doc .write-surface blockquote { margin: 1em 0.5in; font-style: italic; }
+.write-doc .write-surface blockquote p { text-indent: 0; }
+.write-doc .write-surface a.wl { color: inherit; text-decoration: none; cursor: text; }
+.write-doc .write-surface hr::after { content: '#'; letter-spacing: 0; opacity: 1; }
+.write-doc .write-surface .page-break { border-color: #b9b4a5; color: #8b8676; margin: 2em -1in; }
+.write-doc .write-surface ::selection { background: #c9b6ff; }

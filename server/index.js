@@ -1,0 +1,258 @@
+#!/usr/bin/env node
+// Zoadra Docuwriter server:
+// Serves the standalone writing studio, per-manuscript auditable .md Git repos,
+// and an optional local HTTP proxy to an externally running reference wiki.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import express from 'express';
+import { loadConfig, writeUserConfig, expandHome, APP_DIR } from './config.js';
+import { Writer } from './writer.js';
+import { registerWikiProxyRoutes } from './wikiProxy.js';
+import {
+  initRepo,
+  repoStatus,
+  fileDiff,
+  stageFiles,
+  unstageFiles,
+  commitChanges,
+  commitLog,
+  showCommit,
+  setRemote,
+  pushRepo,
+  createPrivateGithubRepo,
+  setLocalIdentity,
+} from './git.js';
+
+let cfg = loadConfig();
+const getCfg = () => cfg;
+const writer = new Writer(getCfg);
+
+const app = express();
+app.use(express.json({ limit: '40mb' }));
+
+const wrap = (fn) => async (req, res) => {
+  try {
+    const out = await fn(req, res);
+    if (out !== undefined && !res.headersSent) res.json(out);
+  } catch (e) {
+    if (!e.status) console.error(e);
+    res.status(e.status || 500).json({ error: e.message });
+  }
+};
+
+const q = (req, k) => String(req.query[k] ?? req.body?.[k] ?? '');
+
+// ---- local app config (stored outside public repo in ~/.zoadra-docuwriter/config.json) ----
+app.get('/api/config', wrap(() => ({
+  manuscriptsDir: cfg.manuscriptsDir,
+  wikiUrl: cfg.wikiUrl,
+  wikiEnabled: cfg.wikiEnabled,
+  defaultAuthor: cfg.defaultAuthor,
+  gitAuthorName: cfg.gitAuthorName,
+  gitAuthorEmail: cfg.gitAuthorEmail,
+  userConfigPath: cfg.userConfigPath,
+  port: cfg.port,
+  python: cfg.python,
+})));
+
+app.put('/api/config', wrap((req) => {
+  const b = req.body || {};
+  const patch = {};
+  if (b.manuscriptsDir !== undefined && String(b.manuscriptsDir).trim()) {
+    const resolved = path.resolve(expandHome(String(b.manuscriptsDir).trim()));
+    fs.mkdirSync(resolved, { recursive: true });
+    patch.manuscriptsDir = resolved;
+  }
+  if (b.wikiUrl !== undefined) patch.wikiUrl = String(b.wikiUrl).trim().replace(/\/+$/, '');
+  if (b.wikiEnabled !== undefined) patch.wikiEnabled = Boolean(b.wikiEnabled);
+  if (b.defaultAuthor !== undefined) patch.defaultAuthor = String(b.defaultAuthor).trim();
+  if (b.gitAuthorName !== undefined) patch.gitAuthorName = String(b.gitAuthorName).trim();
+  if (b.gitAuthorEmail !== undefined) patch.gitAuthorEmail = String(b.gitAuthorEmail).trim();
+  writeUserConfig(patch);
+  cfg = { ...cfg, ...patch };
+  return {
+    manuscriptsDir: cfg.manuscriptsDir,
+    wikiUrl: cfg.wikiUrl,
+    wikiEnabled: cfg.wikiEnabled,
+    defaultAuthor: cfg.defaultAuthor,
+    gitAuthorName: cfg.gitAuthorName,
+    gitAuthorEmail: cfg.gitAuthorEmail,
+    userConfigPath: cfg.userConfigPath,
+    port: cfg.port,
+    python: cfg.python,
+  };
+}));
+
+// ---- open folder on macOS/Windows/Linux ----
+function openExternal(target) {
+  const [cmd, args] = process.platform === 'win32'
+    ? ['cmd', ['/c', 'start', '""', target]]
+    : process.platform === 'darwin'
+      ? ['open', [target]]
+      : ['xdg-open', [target]];
+  try {
+    const c = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsVerbatimArguments: process.platform === 'win32' });
+    c.on('error', () => {});
+    c.unref();
+  } catch { /* ignore */ }
+}
+
+app.post('/api/open-folder', wrap((req) => {
+  const which = String(req.body?.which || 'manuscripts');
+  let dir = null;
+  if (which === 'manuscripts') dir = cfg.manuscriptsDir;
+  else if (which.startsWith('project:')) dir = writer.projectDir(which.slice(8));
+  if (!dir) { const e = new Error('Unknown folder.'); e.status = 400; throw e; }
+  openExternal(dir);
+  return { ok: true, dir };
+}));
+
+// ---- manuscript & document routes ----
+app.get('/api/write/projects', wrap(() => writer.listProjects()));
+app.post('/api/write/projects', wrap((req) => writer.createProject(req.body || {})));
+app.put('/api/write/project', wrap((req) => writer.updateProject(q(req, 'project'), req.body || {})));
+app.get('/api/write/tree', wrap((req) => writer.tree(q(req, 'project'))));
+app.get('/api/write/doc', wrap((req) => writer.getDoc(q(req, 'project'), q(req, 'path'))));
+app.post('/api/write/doc', wrap((req) => writer.createDoc(q(req, 'project'), req.body || {})));
+app.put('/api/write/doc', wrap((req) => writer.saveDoc(q(req, 'project'), q(req, 'path'), req.body || {})));
+app.post('/api/write/folder', wrap((req) => writer.createFolder(q(req, 'project'), req.body?.parent, req.body?.name)));
+app.post('/api/write/move', wrap((req) => writer.move(q(req, 'project'), req.body?.from, req.body?.toFolder, req.body?.newName)));
+app.delete('/api/write/item', wrap((req) => writer.remove(q(req, 'project'), q(req, 'path'))));
+app.get('/api/write/snapshots', wrap((req) => writer.snapshots(q(req, 'project'), q(req, 'path'))));
+app.get('/api/write/snapshot', wrap((req) => writer.snapshot(q(req, 'project'), q(req, 'path'), q(req, 'id'))));
+
+const sendFileDownload = (res, r) => {
+  res.setHeader('Content-Type', r.type);
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(r.name)}`);
+  res.setHeader('X-Saved-To', encodeURIComponent(r.file));
+  res.sendFile(r.file);
+};
+
+app.post('/api/write/export', async (req, res) => {
+  try {
+    const b = req.body || {};
+    sendFileDownload(res, await writer.export(b.project, b.path, b.format, b.override || {}));
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+
+app.post('/api/write/compile', async (req, res) => {
+  try {
+    const b = req.body || {};
+    sendFileDownload(res, await writer.compile(b.project, b.folder, b.format, b));
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+
+// ---- per-manuscript Git provenance routes ----
+app.get('/api/git/status', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return repoStatus(dir, { includeGh: req.query.gh === '1' });
+}));
+
+app.post('/api/git/init', wrap((req) => {
+  const project = q(req, 'project');
+  const dir = writer.projectDir(project);
+  return initRepo(dir, {
+    name: project,
+    authorName: req.body?.authorName || cfg.gitAuthorName,
+    authorEmail: req.body?.authorEmail || cfg.gitAuthorEmail,
+  });
+}));
+
+app.post('/api/git/identity', wrap(async (req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  const name = String(req.body?.name || '').trim();
+  const email = String(req.body?.email || '').trim();
+  await setLocalIdentity(dir, name, email);
+  return repoStatus(dir);
+}));
+
+app.get('/api/git/diff', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return fileDiff(dir, String(req.query.path || ''), req.query.staged === '1');
+}));
+
+app.post('/api/git/stage', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return stageFiles(dir, req.body?.paths || [], Boolean(req.body?.all));
+}));
+
+app.post('/api/git/unstage', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return unstageFiles(dir, req.body?.paths || [], Boolean(req.body?.all));
+}));
+
+app.post('/api/git/commit', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return commitChanges(dir, {
+    message: req.body?.message,
+    stageAll: Boolean(req.body?.stageAll),
+    files: req.body?.files || [],
+    authorName: req.body?.authorName || '',
+    authorEmail: req.body?.authorEmail || '',
+  });
+}));
+
+app.get('/api/git/log', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return commitLog(dir, req.query.limit);
+}));
+
+app.get('/api/git/commit', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return showCommit(dir, q(req, 'hash'));
+}));
+
+app.post('/api/git/remote', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return setRemote(dir, req.body?.url, req.body?.name || 'origin');
+}));
+
+app.post('/api/git/push', wrap((req) => {
+  const dir = writer.projectDir(q(req, 'project'));
+  return pushRepo(dir);
+}));
+
+app.post('/api/git/github-private', wrap((req) => {
+  const project = q(req, 'project');
+  const dir = writer.projectDir(project);
+  return createPrivateGithubRepo(dir, {
+    repoName: req.body?.repoName || project,
+    description: req.body?.description || '',
+    push: req.body?.push !== false,
+  });
+}));
+
+// ---- optional external wiki proxy hooks ----
+registerWikiProxyRoutes(app, getCfg, wrap);
+
+// ---- built frontend ----
+const dist = path.join(APP_DIR, 'dist');
+if (fs.existsSync(path.join(dist, 'index.html'))) {
+  app.use(express.static(dist));
+  app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+} else {
+  app.get('/', (_req, res) => res.type('text').send('Zoadra Docuwriter UI is not built yet. Run "npm run build" first.'));
+}
+
+const url = `http://localhost:${cfg.port}`;
+const server = http.createServer(app);
+server.listen(cfg.port, cfg.host, () => {
+  console.log('');
+  console.log('  ✒  ZOADRA DOCUWRITER');
+  console.log(`     ${url}`);
+  if (cfg.host === '0.0.0.0' || cfg.host === '::') {
+    for (const nets of Object.values(os.networkInterfaces())) {
+      for (const n of nets || []) {
+        if (n.family === 'IPv4' && !n.internal) console.log(`     http://${n.address}:${cfg.port}  (LAN)`);
+      }
+    }
+  }
+  console.log(`     manuscripts  ${cfg.manuscriptsDir}`);
+  console.log(`     wiki hook    ${cfg.wikiEnabled && cfg.wikiUrl ? cfg.wikiUrl : 'disabled (standalone mode)'}`);
+  console.log(`     user config  ${cfg.userConfigPath}`);
+  console.log('     Press Ctrl+C to stop.');
+  if (cfg.open) openExternal(url);
+});

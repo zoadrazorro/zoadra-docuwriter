@@ -1,0 +1,642 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api } from '../api.js';
+
+function DiffViewer({ title, subtitle, diff, onClose }) {
+  const lines = useMemo(() => String(diff || '').replace(/\r\n/g, '\n').split('\n'), [diff]);
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(diff || '');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch { /* ignore */ }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-void-950/85 p-3 sm:p-6" onClick={onClose}>
+      <div className="panel hud flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden p-4" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-void-600 pb-2">
+          <div className="min-w-0 flex-1">
+            <div className="hud-title truncate">{title}</div>
+            {subtitle && <div className="mt-0.5 truncate font-mono text-[11px] text-parchment-400">{subtitle}</div>}
+          </div>
+          <div className="flex shrink-0 gap-1.5">
+            <button type="button" className="btn btn-sm" onClick={copy}>{copied ? 'Copied ✓' : 'Copy Diff'}</button>
+            <button type="button" className="btn-primary btn-sm" onClick={onClose}>Close</button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto rounded border border-void-600 bg-void-950 font-mono text-xs leading-relaxed">
+          {!diff || !diff.trim() ? (
+            <div className="p-6 text-center text-parchment-400">No textual diff to display.</div>
+          ) : (
+            <pre className="m-0 p-3">
+              {lines.map((line, i) => {
+                let cls = 'text-parchment-300';
+                if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('commit ')) {
+                  cls = 'font-semibold text-brass-200';
+                } else if (line.startsWith('@@')) {
+                  cls = 'bg-aether-700/20 text-aether-300';
+                } else if (line.startsWith('+')) {
+                  cls = 'bg-verdigris-500/15 text-verdigris-300';
+                } else if (line.startsWith('-')) {
+                  cls = 'bg-rust-700/35 text-ember-300';
+                }
+                return (
+                  <div key={i} className={`whitespace-pre-wrap break-words px-1.5 ${cls}`}>
+                    {line || ' '}
+                  </div>
+                );
+              })}
+            </pre>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const fmtDate = (iso) => {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return iso;
+  }
+};
+
+export default function GitPanel({
+  project,
+  meta,
+  status,
+  onRefresh,
+  onUpdateMeta,
+  flushSave,
+  notify,
+  sessionDelta = 0,
+}) {
+  const [tab, setTab] = useState('changes');
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState('');
+  const [stageAllOnCommit, setStageAllOnCommit] = useState(true);
+  const [log, setLog] = useState([]);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [diffModal, setDiffModal] = useState(null);
+
+  // Remote & Identity inputs
+  const [repoName, setRepoName] = useState('');
+  const [repoDesc, setRepoDesc] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [idName, setIdName] = useState('');
+  const [idEmail, setIdEmail] = useState('');
+
+  useEffect(() => {
+    setRepoName(meta?.repoSlug || status?.suggestedRepo || '');
+    setRepoDesc(meta?.description || `Private manuscript repository for ${meta?.name || project}`);
+  }, [meta?.repoSlug, meta?.description, meta?.name, project, status?.suggestedRepo]);
+
+  useEffect(() => {
+    setRemoteUrl(status?.remote || '');
+    setIdName(status?.identity?.name || '');
+    setIdEmail(status?.identity?.email || '');
+  }, [status?.remote, status?.identity?.name, status?.identity?.email]);
+
+  // If user has manually staged individual files, default stageAllOnCommit to false so their selection is respected.
+  useEffect(() => {
+    if ((status?.stagedCount || 0) > 0) setStageAllOnCommit(false);
+    else setStageAllOnCommit(true);
+  }, [status?.stagedCount]);
+
+  const loadLog = useCallback(async () => {
+    if (!status?.isRepo) { setLog([]); return; }
+    setLoadingLog(true);
+    try {
+      setLog(await api.gitLog(project, 60));
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      setLoadingLog(false);
+    }
+  }, [project, status?.isRepo, notify]);
+
+  useEffect(() => {
+    if (tab === 'log' && status?.isRepo) loadLog();
+  }, [tab, status?.isRepo, status?.totalCommits, loadLog]);
+
+  const runAction = async (label, fn) => {
+    setBusy(label);
+    try {
+      await fn();
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleInit = () => runAction('Initializing Git…', async () => {
+    await flushSave?.();
+    await api.gitInit(project, { authorName: idName || meta?.author || '', authorEmail: idEmail || '' });
+    await onRefresh(true);
+    notify('Private manuscript Git repository initialized on branch main.');
+  });
+
+  const handleToggleStage = (file) => runAction('Updating stage…', async () => {
+    await flushSave?.();
+    if (file.staged && !file.unstaged) {
+      await api.gitUnstage(project, [file.path], false);
+    } else {
+      await api.gitStage(project, [file.path], false);
+    }
+    await onRefresh(false);
+  });
+
+  const handleStageAll = () => runAction('Staging all…', async () => {
+    await flushSave?.();
+    await api.gitStage(project, [], true);
+    await onRefresh(false);
+  });
+
+  const handleUnstageAll = () => runAction('Unstaging…', async () => {
+    await api.gitUnstage(project, [], true);
+    await onRefresh(false);
+  });
+
+  const inspectFileDiff = (file) => runAction('Loading diff…', async () => {
+    await flushSave?.();
+    // Show unstaged diff if unstaged/untracked, else staged diff
+    const wantStaged = !file.unstaged && file.staged;
+    const res = await api.gitDiff(project, file.path, wantStaged);
+    setDiffModal({
+      title: file.path,
+      subtitle: file.untracked ? 'New untracked file' : wantStaged ? 'Staged diff' : 'Working tree diff',
+      diff: res.diff,
+    });
+  });
+
+  const inspectAllDiff = () => runAction('Loading full diff…', async () => {
+    await flushSave?.();
+    const [unstaged, staged] = await Promise.all([
+      api.gitDiff(project, '', false),
+      api.gitDiff(project, '', true),
+    ]);
+    const parts = [];
+    if (staged.diff?.trim()) parts.push(`# --- STAGED CHANGES ---\n${staged.diff.trim()}`);
+    if (unstaged.diff?.trim()) parts.push(`# --- UNSTAGED CHANGES ---\n${unstaged.diff.trim()}`);
+    // Append untracked .md previews
+    for (const f of (status?.files || []).filter((x) => x.untracked)) {
+      const u = await api.gitDiff(project, f.path, false);
+      if (u.diff?.trim()) parts.push(u.diff.trim());
+    }
+    setDiffModal({
+      title: `All pending changes · ${meta?.name || project}`,
+      subtitle: `${status?.files?.length || 0} changed file(s)`,
+      diff: parts.join('\n\n'),
+    });
+  });
+
+  const inspectCommit = (c) => runAction('Loading commit…', async () => {
+    const res = await api.gitShowCommit(project, c.hash);
+    setDiffModal({
+      title: `${c.shortHash} — ${c.subject}`,
+      subtitle: `${c.author} · ${fmtDate(c.date)}${c.stat ? ` · ${c.stat}` : ''}`,
+      diff: res.diff,
+    });
+  });
+
+  const autoFillMessage = () => {
+    const files = status?.files || [];
+    const mdFiles = files.filter((f) => f.path.endsWith('.md') && f.path !== 'README.md');
+    const names = mdFiles.slice(0, 3).map((f) => f.path.split('/').pop().replace(/\.md$/, ''));
+    const deltaStr = sessionDelta > 0 ? ` (+${sessionDelta} words)` : sessionDelta < 0 ? ` (${sessionDelta} words)` : '';
+    if (names.length === 1 && mdFiles.length === 1) {
+      setMessage(`Draft & revise "${names[0]}"${deltaStr}`);
+    } else if (names.length > 0) {
+      const more = mdFiles.length > 3 ? ` +${mdFiles.length - 3} more` : '';
+      setMessage(`Update ${names.join(', ')}${more}${deltaStr}`);
+    } else if (files.length > 0) {
+      setMessage(`Update manuscript files (${files.length} changed)${deltaStr}`);
+    } else {
+      setMessage(`Drafting checkpoint${deltaStr}`);
+    }
+  };
+
+  const handleCommit = (andPush = false) => runAction(andPush ? 'Committing & pushing…' : 'Committing…', async () => {
+    await flushSave?.();
+    const res = await api.gitCommit(project, {
+      message: message.trim(),
+      stageAll: stageAllOnCommit,
+    });
+    setMessage('');
+    if (andPush) {
+      await api.gitPush(project);
+      notify(`Committed ${res.commit?.shortHash || ''} and pushed to private remote.`);
+    } else {
+      notify(`Committed ${res.commit?.shortHash || ''}: ${res.commit?.subject || 'Saved'}`);
+    }
+    await onRefresh(false);
+    if (tab === 'log') loadLog();
+  });
+
+  const handlePush = () => runAction('Pushing to remote…', async () => {
+    await api.gitPush(project);
+    await onRefresh(false);
+    notify('Pushed manuscript history to remote.');
+  });
+
+  const handleCreatePrivateGithub = (e) => {
+    e.preventDefault();
+    runAction('Creating private GitHub repo…', async () => {
+      await flushSave?.();
+      const res = await api.gitCreatePrivateGithub(project, {
+        repoName: repoName.trim() || meta?.repoSlug || project,
+        description: repoDesc.trim(),
+        push: true,
+      });
+      await onUpdateMeta?.({ repoSlug: res.repo });
+      await onRefresh(true);
+      notify(`Created PRIVATE GitHub repository “${res.repo}” and pushed history.`);
+    });
+  };
+
+  const handleSaveRemote = (e) => {
+    e.preventDefault();
+    runAction('Saving remote…', async () => {
+      await api.gitSetRemote(project, remoteUrl.trim());
+      await onRefresh(false);
+      notify('Git remote updated.');
+    });
+  };
+
+  const handleSaveIdentity = (e) => {
+    e.preventDefault();
+    runAction('Saving Git identity…', async () => {
+      await api.gitIdentity(project, { name: idName.trim(), email: idEmail.trim() });
+      await onRefresh(false);
+      notify('Local Git author identity updated for this manuscript.');
+    });
+  };
+
+  const missingIdentity = status?.isRepo && (!status.identity?.name || !status.identity?.email);
+  const files = status?.files || [];
+  const canCommit = files.length > 0 && (stageAllOnCommit || (status?.stagedCount || 0) > 0);
+
+  if (!status) {
+    return <div className="p-4 text-center font-mono text-xs text-parchment-400">Checking manuscript repository…</div>;
+  }
+
+  if (!status.isRepo) {
+    return (
+      <div className="space-y-3 p-3 text-sm">
+        <div className="rounded-md border border-brass-500/35 bg-void-950/70 p-3">
+          <div className="font-display text-base text-brass-200">Private Manuscript Git Repo</div>
+          <p className="mt-1 text-xs leading-relaxed text-parchment-300">
+            Initialize a standalone Git repository inside this manuscript folder. Every chapter and scene is stored as plain <code className="text-aether-300">.md</code> so publishers can audit your handwritten revision history line by line.
+          </p>
+          <p className="mt-1.5 font-mono text-[10px] text-parchment-400">
+            Suggested private repo name: <span className="text-brass-200">{status.suggestedRepo}</span>
+          </p>
+          <button type="button" className="btn-primary btn-sm mt-3 w-full" disabled={Boolean(busy)} onClick={handleInit}>
+            {busy || 'Initialize Private Git Repository'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col text-xs">
+      {/* Repo header */}
+      <div className="border-b border-void-600 bg-void-950/60 px-2.5 py-2">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="rounded bg-aura-800/60 px-1.5 py-0.5 font-mono text-[10px] text-aura-200">⎇ {status.branch || 'main'}</span>
+            <span className="font-mono text-[10px] text-parchment-400">{status.totalCommits} commits</span>
+            {status.ahead > 0 && (
+              <span className="rounded bg-aether-700/40 px-1.5 py-0.5 font-mono text-[10px] text-aether-200">↑{status.ahead}</span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {status.remote ? (
+              <span title={status.remote} className="rounded border border-verdigris-400/40 bg-verdigris-500/10 px-1.5 py-0.5 font-mono text-[9px] text-verdigris-300">🔒 remote</span>
+            ) : (
+              <button type="button" onClick={() => setTab('remote')} className="rounded border border-brass-500/40 bg-brass-600/20 px-1.5 py-0.5 font-mono text-[9px] text-brass-200 hover:border-brass-300">
+                + Private Remote
+              </button>
+            )}
+            <button type="button" className="btn-ghost px-1 py-0.5 text-xs" title="Refresh Git status" disabled={Boolean(busy)} onClick={() => onRefresh(true)}>⟳</button>
+          </div>
+        </div>
+        {busy && <div className="mt-1 font-mono text-[10px] text-aether-300">{busy}</div>}
+      </div>
+
+      {/* Sub-tabs */}
+      <div className="flex border-b border-void-600">
+        {[
+          ['changes', `Changes${files.length ? ` (${files.length})` : ''}`],
+          ['log', `Audit Log`],
+          ['remote', `Remote${!status.remote || missingIdentity ? ' •' : ''}`],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`flex-1 px-1.5 py-1.5 font-mono text-[10px] uppercase tracking-wider ${
+              tab === id ? 'border-b-2 border-aether-400 text-aether-200' : 'text-parchment-400 hover:text-parchment-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* CHANGES TAB */}
+      {tab === 'changes' && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2.5 space-y-3">
+          {missingIdentity && (
+            <div className="rounded border border-ember-500/50 bg-rust-700/25 p-2 text-[11px] text-ember-300">
+              Git author name/email not configured yet.{' '}
+              <button type="button" className="underline" onClick={() => setTab('remote')}>Set in Remote &amp; ID</button>
+            </div>
+          )}
+
+          {/* Auto-commit cadence */}
+          <div className="flex items-center justify-between gap-2 rounded border border-void-600 bg-void-950/50 px-2 py-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-parchment-400" title="Automatically commit dirty .md files on a timer for verifiable drafting cadence">
+              Timed auto-commit
+            </span>
+            <select
+              className="rounded border border-void-500 bg-void-900 px-1.5 py-0.5 font-mono text-[11px] text-parchment-100"
+              value={Number(meta?.autoCommitMinutes || 0)}
+              onChange={(e) => onUpdateMeta?.({ autoCommitMinutes: Number(e.target.value) })}
+            >
+              <option value={0}>Off (manual)</option>
+              <option value={10}>Every 10 min</option>
+              <option value={15}>Every 15 min</option>
+              <option value={30}>Every 30 min</option>
+            </select>
+          </div>
+
+          {/* Changed files */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-brass-400">
+                Working tree ({files.length})
+              </span>
+              {files.length > 0 && (
+                <div className="flex gap-1">
+                  <button type="button" className="btn-ghost px-1 py-0 text-[10px]" disabled={Boolean(busy)} onClick={handleStageAll}>Stage all</button>
+                  {status.stagedCount > 0 && (
+                    <button type="button" className="btn-ghost px-1 py-0 text-[10px]" disabled={Boolean(busy)} onClick={handleUnstageAll}>Unstage</button>
+                  )}
+                  <button type="button" className="btn-ghost px-1 py-0 text-[10px] text-aether-300" disabled={Boolean(busy)} onClick={inspectAllDiff}>All diffs</button>
+                </div>
+              )}
+            </div>
+
+            {files.length === 0 ? (
+              <div className="rounded border border-verdigris-400/30 bg-verdigris-500/5 p-3 text-center text-parchment-300">
+                <div className="font-mono text-[11px] text-verdigris-300">✓ Working tree clean</div>
+                {status.lastCommit && (
+                  <div className="mt-1 truncate text-[11px] text-parchment-400">
+                    Latest: <span className="font-mono text-brass-300">{status.lastCommit.shortHash}</span> · {status.lastCommit.subject}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <ul className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                {files.map((f) => (
+                  <li key={f.path} className="flex items-center justify-between gap-1 rounded border border-void-600 bg-void-900/70 px-2 py-1">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={() => handleToggleStage(f)}
+                        title={f.staged && !f.unstaged ? 'Unstage file' : 'Stage file'}
+                        className={`h-4 w-4 shrink-0 rounded border font-mono text-[10px] leading-none ${
+                          f.staged && !f.unstaged
+                            ? 'border-verdigris-400 bg-verdigris-500/25 text-verdigris-300'
+                            : 'border-void-500 text-parchment-400 hover:border-aether-400 hover:text-aether-200'
+                        }`}
+                      >
+                        {f.staged && !f.unstaged ? '✓' : '+'}
+                      </button>
+                      <span
+                        className={`shrink-0 rounded px-1 font-mono text-[9px] font-semibold ${
+                          f.untracked
+                            ? 'bg-aether-700/40 text-aether-200'
+                            : f.staged && !f.unstaged
+                              ? 'bg-verdigris-500/25 text-verdigris-300'
+                              : f.code === 'D'
+                                ? 'bg-rust-700/50 text-ember-300'
+                                : 'bg-brass-600/35 text-brass-200'
+                        }`}
+                      >
+                        {f.untracked ? 'NEW' : f.staged && !f.unstaged ? 'STG' : f.code === 'D' ? 'DEL' : 'MOD'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => inspectFileDiff(f)}
+                        title={`Inspect line-by-line diff of ${f.path}`}
+                        className="truncate text-left font-mono text-[11px] text-parchment-200 hover:text-aether-200"
+                      >
+                        {f.path}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-ghost shrink-0 px-1 py-0 font-mono text-[10px] text-aether-300"
+                      onClick={() => inspectFileDiff(f)}
+                    >
+                      Diff
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Commit composer */}
+          <div className="space-y-2 border-t border-void-600 pt-2.5">
+            <div className="flex items-center justify-between">
+              <label className="label mb-0">Commit message</label>
+              <button type="button" className="btn-ghost px-1.5 py-0 font-mono text-[10px] text-brass-300" onClick={autoFillMessage}>
+                ✦ Auto-fill summary
+              </button>
+            </div>
+            <textarea
+              className="input h-16 resize-y text-xs"
+              placeholder="Describe what you drafted or revised (e.g. Chapter 3 rough draft, dialogue polish)…"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+            />
+            <label className="flex items-center gap-2 text-[11px] text-parchment-300">
+              <input
+                type="checkbox"
+                className="accent-aura-500"
+                checked={stageAllOnCommit}
+                onChange={(e) => setStageAllOnCommit(e.target.checked)}
+              />
+              Stage all changed files on commit ({files.length} total, {status.stagedCount} staged)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                className="btn-primary btn-sm flex-1"
+                disabled={Boolean(busy) || !canCommit}
+                onClick={() => handleCommit(false)}
+              >
+                Commit
+              </button>
+              {status.remote && (
+                <button
+                  type="button"
+                  className="btn-green btn-sm flex-1"
+                  disabled={Boolean(busy) || !canCommit}
+                  onClick={() => handleCommit(true)}
+                >
+                  Commit &amp; Push
+                </button>
+              )}
+            </div>
+            {status.remote && (
+              <button
+                type="button"
+                className="btn btn-sm w-full"
+                disabled={Boolean(busy)}
+                onClick={handlePush}
+              >
+                ↑ Push to {status.remoteName || 'origin'}{status.ahead > 0 ? ` (${status.ahead} ahead)` : ''}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* AUDIT LOG TAB */}
+      {tab === 'log' && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-mono text-[10px] uppercase tracking-widest text-brass-400">
+              Line-by-Line Revision History
+            </span>
+            <button type="button" className="btn-ghost px-1 py-0 text-[10px]" onClick={loadLog}>⟳</button>
+          </div>
+          {loadingLog ? (
+            <div className="py-6 text-center text-parchment-400">Loading commits…</div>
+          ) : log.length === 0 ? (
+            <div className="py-6 text-center text-parchment-400">No commits yet.</div>
+          ) : (
+            <ul className="space-y-1.5">
+              {log.map((c) => (
+                <li key={c.hash}>
+                  <button
+                    type="button"
+                    onClick={() => inspectCommit(c)}
+                    className="w-full rounded border border-void-600 bg-void-900/60 p-2 text-left transition hover:border-aether-400/50 hover:bg-void-850"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-brass-300">{c.shortHash}</span>
+                      <span className="font-mono text-[10px] text-parchment-400" title={fmtDate(c.date)}>{c.relativeDate}</span>
+                    </div>
+                    <div className="mt-0.5 text-xs text-parchment-100">{c.subject}</div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-parchment-400">
+                      <span>{c.author}</span>
+                      {c.stat && <span className="text-verdigris-300/90">{c.stat}</span>}
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* REMOTE & IDENTITY TAB */}
+      {tab === 'remote' && (
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2.5">
+          {/* One-click Private GitHub Repo */}
+          <section className="rounded border border-verdigris-400/35 bg-void-950/70 p-2.5">
+            <div className="font-mono text-[10px] uppercase tracking-widest text-verdigris-300">
+              🔒 Private GitHub Repository
+            </div>
+            {status.remote ? (
+              <div className="mt-1.5 space-y-1">
+                <p className="text-[11px] text-parchment-300">Linked remote ({status.remoteName || 'origin'}):</p>
+                <div className="break-all rounded bg-void-900 px-2 py-1 font-mono text-[11px] text-aether-200">{status.remote}</div>
+              </div>
+            ) : (
+              <form onSubmit={handleCreatePrivateGithub} className="mt-2 space-y-2">
+                <p className="text-[11px] leading-relaxed text-parchment-400">
+                  Creates a <strong className="text-verdigris-300">strictly private</strong> GitHub repository named after your manuscript and pushes your Markdown history.
+                </p>
+                {status.gh?.authenticated ? (
+                  <div className="font-mono text-[10px] text-verdigris-300">GitHub CLI ready · signed in as @{status.gh.user}</div>
+                ) : (
+                  <div className="font-mono text-[10px] text-brass-300">
+                    {status.gh?.available
+                      ? 'GitHub CLI installed — run "gh auth login" in Terminal to enable one-click creation, or paste a remote URL below.'
+                      : 'GitHub CLI (gh) not detected — paste any private remote URL below.'}
+                  </div>
+                )}
+                <div>
+                  <label className="label">Private repo slug</label>
+                  <input className="input py-1 font-mono text-xs" value={repoName} onChange={(e) => setRepoName(e.target.value)} placeholder="my-novel" />
+                </div>
+                <div>
+                  <label className="label">Description (optional)</label>
+                  <input className="input py-1 text-xs" value={repoDesc} onChange={(e) => setRepoDesc(e.target.value)} />
+                </div>
+                <button
+                  type="submit"
+                  className="btn-green btn-sm w-full"
+                  disabled={Boolean(busy) || !status.gh?.authenticated}
+                >
+                  🔒 Create Private Repo &amp; Push
+                </button>
+              </form>
+            )}
+          </section>
+
+          {/* Manual Remote URL */}
+          <form onSubmit={handleSaveRemote} className="space-y-2 rounded border border-void-600 bg-void-950/50 p-2.5">
+            <div className="font-mono text-[10px] uppercase tracking-widest text-brass-400">Manual Remote URL</div>
+            <input
+              className="input py-1 font-mono text-xs"
+              value={remoteUrl}
+              onChange={(e) => setRemoteUrl(e.target.value)}
+              placeholder="https://github.com/user/my-novel.git"
+            />
+            <button type="submit" className="btn btn-sm w-full" disabled={Boolean(busy) || !remoteUrl.trim()}>
+              {status.remote ? 'Update origin URL' : 'Link origin URL'}
+            </button>
+          </form>
+
+          {/* Per-Manuscript Author Identity */}
+          <form onSubmit={handleSaveIdentity} className="space-y-2 rounded border border-void-600 bg-void-950/50 p-2.5">
+            <div className="font-mono text-[10px] uppercase tracking-widest text-brass-400">Git Commit Author Identity</div>
+            <p className="text-[11px] text-parchment-400">Stored in this manuscript&apos;s local <code className="text-aether-300">.git/config</code>.</p>
+            <div>
+              <label className="label">Author Name</label>
+              <input className="input py-1 text-xs" value={idName} onChange={(e) => setIdName(e.target.value)} placeholder="Your Name or Pen Name" />
+            </div>
+            <div>
+              <label className="label">Author Email</label>
+              <input className="input py-1 font-mono text-xs" value={idEmail} onChange={(e) => setIdEmail(e.target.value)} placeholder="user@users.noreply.github.com" />
+            </div>
+            <button type="submit" className="btn btn-sm w-full" disabled={Boolean(busy)}>Save Local Identity</button>
+          </form>
+        </div>
+      )}
+
+      {diffModal && (
+        <DiffViewer
+          title={diffModal.title}
+          subtitle={diffModal.subtitle}
+          diff={diffModal.diff}
+          onClose={() => setDiffModal(null)}
+        />
+      )}
+    </div>
+  );
+}
